@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="{{ str_replace('_', '-', app()->getLocale()) }}" class="h-full bg-slate-50">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <title>@yield('title', 'IT Inventory') — {{ config('app.name', 'Kawasan Berikat ERP') }}</title>
+
+    @php
+        $hasViteManifest = file_exists(public_path('build/manifest.json')) || file_exists(public_path('hot'));
+        $unreadUrl = \Illuminate\Support\Facades\Route::has('notifications.unread')
+            ? route('notifications.unread', [], false)
+            : '';
+        $markReadBaseUrl = \Illuminate\Support\Facades\Route::has('notifications.read')
+            ? url('/notifications')
+            : '';
+    @endphp
+
+    @if ($hasViteManifest)
+        @vite(['resources/css/app.css', 'resources/js/app.js'])
+    @else
+        <script src="https://cdn.tailwindcss.com"></script>
+        <script defer src="https://cdn.jsdelivr.net/npm/@alpinejs/collapse@3.x.x/dist/cdn.min.js"></script>
+        <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+    @endif
+
+    <style>
+        [x-cloak] { display: none !important; }
+    </style>
+</head>
+<body
+    class="h-full text-slate-800 antialiased selection:bg-indigo-600 selection:text-white"
+    x-data="inventoryShell({
+        unreadUrl: @js($unreadUrl),
+        markReadBaseUrl: @js($markReadBaseUrl),
+        initialUnread: {{ $unreadNotificationsCount ?? 0 }},
+        initialItems: @js($headerNotifications ?? []),
+    })"
+    x-init="init()"
+>
+    @php
+        $pendingSoCount = $pendingSoCount ?? 0;
+        $pendingPrCount = $pendingPrCount ?? 0;
+        $pendingApprovalCount = $pendingApprovalCount ?? ($pendingSoCount + $pendingPrCount);
+        $activeTransferCount = $activeTransferCount ?? 0;
+        $activeWoCount = $activeWoCount ?? 0;
+        $dashboardUrl = \Illuminate\Support\Facades\Route::has('inventory.dashboard')
+            ? route('inventory.dashboard')
+            : '#';
+        $isDashboardActive = \Illuminate\Support\Facades\Route::has('inventory.dashboard')
+            && request()->routeIs('inventory.dashboard');
+    @endphp
+
+    {{-- Toast Notification --}}
+    <div
+        x-cloak
+        x-show="toast.show"
+        x-transition:enter="transform ease-out duration-300 transition"
+        x-transition:enter-start="translate-y-3 opacity-0 scale-95"
+        x-transition:enter-end="translate-y-0 opacity-100 scale-100"
+        x-transition:leave="transition ease-in duration-200"
+        x-transition:leave-start="opacity-100 scale-100"
+        x-transition:leave-end="opacity-0 scale-95"
+        class="fixed bottom-5 right-5 z-[90] max-w-sm w-full rounded-2xl bg-slate-900 text-white shadow-2xl border border-slate-700/70 p-4 flex items-start gap-3"
+    >
+        <span class="mt-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 shrink-0"></span>
+        <div class="flex-1 text-sm">
+            <p class="font-semibold" x-text="toast.title"></p>
+            <p class="text-slate-300 text-xs mt-0.5" x-text="toast.message"></p>
+        </div>
+        <button @click="toast.show = false" class="text-slate-400 hover:text-white text-xs">✕</button>
+    </div>
+
+    <div class="min-h-full flex">
+        {{-- Mobile Backdrop --}}
+        <div
+            x-cloak
+            x-show="mobileOpen"
+            x-transition.opacity.duration.200ms
+            @click="mobileOpen = false"
+            class="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-sm lg:hidden"
+        ></div>
+
+        {{-- Sidebar --}}
+        <aside
+            :class="[
+                mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
+                sidebarCollapsed ? 'lg:w-20' : 'lg:w-72'
+            ]"
+            class="fixed inset-y-0 left-0 z-50 w-72 bg-slate-950 text-slate-200 flex flex-col border-r border-slate-800/80 transition-all duration-300 ease-out lg:static"
+        >
+            {{-- Brand Header --}}
+            <div class="h-16 px-4 flex items-center justify-between border-b border-slate-800/80 shrink-0">
+                <a href="{{ $dashboardUrl }}" class="flex items-center gap-3 overflow-hidden">
+                    <div class="h-9 w-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center font-bold text-slate-950 shrink-0 shadow-lg shadow-indigo-500/20">
+                        KB
+                    </div>
+                    <div x-show="!sidebarCollapsed" x-transition.opacity.duration.150ms class="leading-tight">
+                        <span class="block text-sm font-bold tracking-wide text-white">IT Inventory</span>
+                        <span class="block text-[11px] text-slate-400">Kawasan Berikat</span>
+                    </div>
+                </a>
+                <button
+                    @click="toggleCollapse()"
+                    class="hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/80 transition"
+                    title="Toggle Sidebar"
+                >
+                    <svg class="w-4 h-4 transition-transform duration-300" :class="sidebarCollapsed && 'rotate-180'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
+                    </svg>
+                </button>
+                <button
+                    @click="mobileOpen = false"
+                    class="lg:hidden h-8 w-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white"
+                >✕</button>
+            </div>
+
+            {{-- Navigation --}}
+            <nav class="flex-1 overflow-y-auto px-3 py-4 space-y-1.5 text-sm">
+                <a
+                    href="{{ $dashboardUrl }}"
+                    class="flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-150 {{ $isDashboardActive ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30 font-medium' : 'text-slate-300 hover:bg-slate-800/70 hover:text-white' }}"
+                >
+                    <span class="w-5 text-center">◈</span>
+                    <span x-show="!sidebarCollapsed" class="truncate">Dashboard</span>
+                </a>
+
+                {{-- Group 1: Marketing & SO --}}
+                <div class="pt-2" x-data="{ open: {{ request()->is('marketing*', 'sales-orders*') ? 'true' : 'false' }} }">
+                    <button
+                        @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
+                        class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
+                    >
+                        <span class="flex items-center gap-3">
+                            <span class="w-5 text-center text-cyan-400">◎</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium">Marketing & SO</span>
+                        </span>
+                        <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
+                            @if($pendingSoCount > 0)
+                                <span class="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-amber-500/20 text-amber-300">{{ $pendingSoCount }}</span>
+                            @endif
+                            <svg class="w-4 h-4 transition-transform duration-200" :class="open && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                            </svg>
+                        </span>
+                    </button>
+                    <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-8 space-y-1">
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Sales Order (SO)</a>
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Master BOM & Spec</a>
+                    </div>
+                </div>
+
+                {{-- Group 2: PPIC & Pengadaan --}}
+                <div x-data="{ open: {{ request()->is('ppic*', 'procurement*') ? 'true' : 'false' }} }">
+                    <button
+                        @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
+                        class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
+                    >
+                        <span class="flex items-center gap-3">
+                            <span class="w-5 text-center text-indigo-400">◫</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium">PPIC & Pengadaan</span>
+                        </span>
+                        <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
+                            @if($pendingPrCount > 0)
+                                <span class="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-indigo-500/20 text-indigo-300">{{ $pendingPrCount }}</span>
+                            @endif
+                            <svg class="w-4 h-4 transition-transform duration-200" :class="open && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                            </svg>
+                        </span>
+                    </button>
+                    <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-8 space-y-1">
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Cek Stok & Reservasi</a>
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Purchase Requisition</a>
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Purchase Order & GRN</a>
+                    </div>
+                </div>
+
+                {{-- Group 3: Multi Gudang --}}
+                <div x-data="{ open: {{ request()->is('warehouses*', 'transfers*', 'opname*') ? 'true' : 'false' }} }">
+                    <button
+                        @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
+                        class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
+                    >
+                        <span class="flex items-center gap-3">
+                            <span class="w-5 text-center text-emerald-400">▣</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium">Multi Gudang</span>
+                        </span>
+                        <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
+                            @if($activeTransferCount > 0)
+                                <span class="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-500/20 text-emerald-300">{{ $activeTransferCount }}</span>
+                            @endif
+                            <svg class="w-4 h-4 transition-transform duration-200" :class="open && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                            </svg>
+                        </span>
+                    </button>
+                    <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-8 space-y-1">
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Stok per Gudang & BC</a>
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Transfer Antar Gudang</a>
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Stock Opname</a>
+                    </div>
+                </div>
+
+                {{-- Group 4: Multi Produksi & FG --}}
+                <div x-data="{ open: {{ request()->is('production*', 'qc*', 'fg*', 'deliveries*') ? 'true' : 'false' }} }">
+                    <button
+                        @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
+                        class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
+                    >
+                        <span class="flex items-center gap-3">
+                            <span class="w-5 text-center text-fuchsia-400">⚙</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium">Multi Produksi & FG</span>
+                        </span>
+                        <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
+                            @if($activeWoCount > 0)
+                                <span class="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-fuchsia-500/20 text-fuchsia-300">{{ $activeWoCount }}</span>
+                            @endif
+                            <svg class="w-4 h-4 transition-transform duration-200" :class="open && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                            </svg>
+                        </span>
+                    </button>
+                    <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-8 space-y-1">
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Work Order & WIP</a>
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">QC & Reject/Scrap</a>
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">FG Putaway & Picking</a>
+                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Delivery & BC Keluar</a>
+                    </div>
+                </div>
+
+                {{-- Group Master Data --}}
+                <div x-data="{ open: {{ request()->is('master*') ? 'true' : 'false' }} }">
+                    <button
+                        @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
+                        class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
+                    >
+                        <span class="flex items-center gap-3">
+                            <span class="w-5 text-center text-sky-400">❖</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium">Master Data</span>
+                        </span>
+                        <svg x-show="!sidebarCollapsed" class="w-4 h-4 transition-transform duration-200" :class="open && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                        </svg>
+                    </button>
+                    <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-8 space-y-1">
+                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.items.index') ? route('master.items.index') : '#' }}" class="block px-3 py-1.5 rounded-lg transition {{ request()->is('master/items*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">Barang / SKU & HS Code</a>
+                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.warehouses.index') ? route('master.warehouses.index') : '#' }}" class="block px-3 py-1.5 rounded-lg transition {{ request()->is('master/warehouses*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">Gudang & Zona BC</a>
+                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.lines.index') ? route('master.lines.index') : '#' }}" class="block px-3 py-1.5 rounded-lg transition {{ request()->is('master/lines*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">Lini Produksi</a>
+                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.buyers.index') ? route('master.buyers.index') : '#' }}" class="block px-3 py-1.5 rounded-lg transition {{ request()->is('master/buyers*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">Buyer / Customer</a>
+                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.suppliers.index') ? route('master.suppliers.index') : '#' }}" class="block px-3 py-1.5 rounded-lg transition {{ request()->is('master/suppliers*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">Supplier & Dokumen BC</a>
+                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.units.index') ? route('master.units.index') : '#' }}" class="block px-3 py-1.5 rounded-lg transition {{ request()->is('master/units*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">Satuan (UoM)</a>
+                    </div>
+                </div>
+
+                {{-- Approval Center --}}
+                <div class="pt-2 border-t border-slate-800/80">
+                    <a
+                        href="#"
+                        class="flex items-center justify-between px-3 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/70 hover:text-white transition"
+                    >
+                        <span class="flex items-center gap-3">
+                            <span class="w-5 text-center text-amber-400">✓</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium">Approval Center</span>
+                        </span>
+                        @if($pendingApprovalCount > 0)
+                            <span x-show="!sidebarCollapsed" class="px-2 py-0.5 text-xs font-semibold rounded-full bg-rose-500 text-white">
+                                {{ $pendingApprovalCount }}
+                            </span>
+                        @endif
+                    </a>
+                </div>
+            </nav>
+
+            {{-- Footer User (Dev Mode) --}}
+            <div class="p-3 border-t border-slate-800/80 shrink-0">
+                <div class="flex items-center gap-3 px-2 py-1.5 rounded-xl bg-slate-900/90">
+                    <div class="h-8 w-8 rounded-full bg-indigo-500/20 text-indigo-300 flex items-center justify-center text-xs font-bold shrink-0">
+                        DEV
+                    </div>
+                    <div x-show="!sidebarCollapsed" class="min-w-0 flex-1">
+                        <p class="text-xs font-semibold text-white truncate">Dev Mode (No Login)</p>
+                        <p class="text-[11px] text-slate-400 truncate">PPIC & Multi Gudang</p>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        {{-- Main Column --}}
+        <div class="flex-1 flex flex-col min-w-0">
+            {{-- Top Navbar --}}
+            <header class="sticky top-0 z-30 h-16 bg-white/85 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 flex items-center justify-between gap-4">
+                <div class="flex items-center gap-3 min-w-0">
+                    <button
+                        @click="mobileOpen = true"
+                        class="lg:hidden h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100"
+                    >☰</button>
+                    <div class="truncate">
+                        <h1 class="text-base sm:text-lg font-bold text-slate-900 truncate">@yield('page_title', 'Dashboard Inventory')</h1>
+                        <p class="hidden sm:block text-xs text-slate-500 truncate">@yield('page_subtitle', 'Marketing · Multi Gudang · Multi Produksi')</p>
+                    </div>
+                </div>
+
+                <div class="flex items-center gap-2 sm:gap-3">
+                    {{-- Quick Search --}}
+                    <div class="hidden md:flex items-center bg-slate-100 rounded-xl px-3 py-1.5 border border-slate-200/70 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 transition">
+                        <span class="text-slate-400 text-xs mr-2">⌕</span>
+                        <input
+                            type="text"
+                            placeholder="Cari SO, WO, SKU, No. BC..."
+                            class="bg-transparent text-xs text-slate-700 placeholder-slate-400 focus:outline-none w-48"
+                        >
+                    </div>
+
+                    {{-- Notification Bell --}}
+                    <div class="relative" x-data="{ open: false }" @click.outside="open = false">
+                        <button
+                            @click="open = !open"
+                            class="relative h-9 w-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center text-slate-600 transition"
+                            aria-label="Notifikasi"
+                        >
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.4-1.4A2 2 0 0118 14.2V11a6 0 10-12 0v3.2a2 2 0 01-.6 1.4L4 17h5m6 0a3 3 0 11-6 0h6z"/>
+                            </svg>
+                            <span
+                                x-show="unreadCount > 0"
+                                x-text="unreadCount"
+                                class="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center"
+                            ></span>
+                        </button>
+
+                        <div
+                            x-cloak
+                            x-show="open"
+                            x-transition:enter="transition ease-out duration-150"
+                            x-transition:enter-start="opacity-0 scale-95 -translate-y-1"
+                            x-transition:enter-end="opacity-100 scale-100 translate-y-0"
+                            x-transition:leave="transition ease-in duration-100"
+                            x-transition:leave-start="opacity-100 scale-100"
+                            x-transition:leave-end="opacity-0 scale-95"
+                            class="absolute right-0 mt-2 w-80 rounded-2xl bg-white shadow-xl border border-slate-200 overflow-hidden z-50"
+                        >
+                            <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                                <span class="text-xs font-bold text-slate-800">Notifikasi Workflow</span>
+                                <span class="text-[11px] text-indigo-600 font-medium" x-text="unreadCount + ' belum dibaca'"></span>
+                            </div>
+                            <div class="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                                <template x-if="notifications.length === 0">
+                                    <p class="p-4 text-xs text-slate-400 text-center">Belum ada notifikasi baru.</p>
+                                </template>
+                                <template x-for="item in notifications" :key="item.id">
+                                    <button
+                                        @click="markRead(item)"
+                                        class="w-full text-left px-4 py-3 hover:bg-slate-50 transition flex items-start gap-2.5"
+                                    >
+                                        <span class="mt-1.5 h-2 w-2 rounded-full shrink-0" :class="item.read_at ? 'bg-slate-300' : 'bg-indigo-600'"></span>
+                                        <div class="min-w-0 flex-1">
+                                            <p class="text-xs font-semibold text-slate-800 truncate" x-text="item.title"></p>
+                                            <p class="text-[11px] text-slate-500 line-clamp-2" x-text="item.message"></p>
+                                        </div>
+                                    </button>
+                                </template>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            {{-- Page Content --}}
+            <main class="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto">
+                @yield('content')
+            </main>
+        </div>
+    </div>
+
+    <script>
+        function inventoryShell(config) {
+            return {
+                mobileOpen: false,
+                sidebarCollapsed: localStorage.getItem('inv_sidebar_collapsed') === '1',
+                unreadCount: config.initialUnread || 0,
+                notifications: config.initialItems || [],
+                toast: { show: false, title: '', message: '' },
+                pollTimer: null,
+
+                init() {
+                    if (config.unreadUrl) {
+                        this.pollNotifications();
+                        this.pollTimer = setInterval(() => this.pollNotifications(), 30000);
+                    }
+                },
+                toggleCollapse() {
+                    this.sidebarCollapsed = !this.sidebarCollapsed;
+                    localStorage.setItem('inv_sidebar_collapsed', this.sidebarCollapsed ? '1' : '0');
+                },
+                notify(title, message) {
+                    this.toast = { show: true, title, message };
+                    clearTimeout(this._toastTimer);
+                    this._toastTimer = setTimeout(() => { this.toast.show = false; }, 4000);
+                },
+                async pollNotifications() {
+                    try {
+                        const res = await fetch(config.unreadUrl, { headers: { 'Accept': 'application/json' } });
+                        if (!res.ok) return;
+                        const data = await res.json();
+                        const prev = this.unreadCount;
+                        this.unreadCount = data.count ?? 0;
+                        this.notifications = data.items ?? [];
+                        if (this.unreadCount > prev && prev > 0) {
+                            this.notify('Update Approval / Stok', 'Ada notifikasi workflow baru.');
+                        }
+                    } catch (_) {}
+                },
+                async markRead(item) {
+                    item.read_at = new Date().toISOString();
+                    this.unreadCount = Math.max(0, this.unreadCount - 1);
+                    if (!config.markReadBaseUrl) {
+                        if (item.url) window.location.href = item.url;
+                        return;
+                    }
+                    const token = document.querySelector('meta[name="csrf-token"]')?.content;
+                    try {
+                        await fetch(`${config.markReadBaseUrl}/${item.id}/read`, {
+                            method: 'POST',
+                            headers: { 'X-CSRF-TOKEN': token, 'Accept': 'application/json' },
+                        });
+                    } catch (_) {}
+                    if (item.url) window.location.href = item.url;
+                },
+            };
+        }
+    </script>
+    @stack('scripts')
+</body>
+</html>
