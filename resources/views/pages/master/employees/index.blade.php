@@ -6,6 +6,10 @@
 
 @section('content')
 @php
+    $canCreateEmployee = \App\Support\PermissionGate::allows('employee', 'create');
+    $canUpdateEmployee = \App\Support\PermissionGate::allows('employee', 'update');
+    $canDeleteEmployee = \App\Support\PermissionGate::allows('employee', 'delete');
+
     $employeePayload = $employees->getCollection()->map(function ($e) {
         return [
             'id' => $e->id,
@@ -30,6 +34,8 @@
     x-data="employeeMaster({
         departments: @js($departments),
         employees: @js($employeePayload),
+        canCreate: @js($canCreateEmployee),
+        canUpdate: @js($canUpdateEmployee),
         urls: {
             store: @js(route('master.employees.store')),
             updateBase: @js(url('/master/employees')),
@@ -106,13 +112,16 @@
             <button type="submit" class="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold">
                 Filter
             </button>
-            <button
-                type="button"
-                @click="openModal()"
-                class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs font-semibold shadow-md shadow-indigo-600/20 transition"
-            >
-                + Karyawan
-            </button>
+
+            @if ($canCreateEmployee)
+                <button
+                    type="button"
+                    @click="openModal()"
+                    class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs font-semibold shadow-md shadow-indigo-600/20 transition"
+                >
+                    + Karyawan
+                </button>
+            @endif
         </div>
     </form>
 
@@ -167,16 +176,25 @@
                                 </span>
                             </td>
                             <td class="px-4 py-3 text-right whitespace-nowrap space-x-2">
-                                <button type="button" @click="openModalById({{ $emp->id }})" class="text-indigo-600 hover:underline font-semibold">Edit</button>
-                                <form action="{{ route('master.employees.reset-password', $emp) }}" method="POST" class="inline" onsubmit="return confirm('Reset password {{ $emp->username }} ke default {{ $emp->defaultPasswordPlain() }} (DDMMYYYY)?')">
-                                    @csrf
-                                    <button type="submit" class="text-amber-600 hover:underline font-semibold">Reset Pass</button>
-                                </form>
-                                <form action="{{ route('master.employees.destroy', $emp) }}" method="POST" class="inline" onsubmit="return confirm('Hapus karyawan ini?')">
-                                    @csrf
-                                    @method('DELETE')
-                                    <button type="submit" class="text-rose-600 hover:underline font-semibold">Hapus</button>
-                                </form>
+                                @if ($canUpdateEmployee)
+                                    <button type="button" @click="openModalById({{ $emp->id }})" class="text-indigo-600 hover:underline font-semibold">Edit</button>
+                                    <form action="{{ route('master.employees.reset-password', $emp) }}" method="POST" class="inline" onsubmit="return confirm('Reset password {{ $emp->username }} ke default {{ $emp->defaultPasswordPlain() }} (DDMMYYYY)?')">
+                                        @csrf
+                                        <button type="submit" class="text-amber-600 hover:underline font-semibold">Reset Pass</button>
+                                    </form>
+                                @endif
+
+                                @if ($canDeleteEmployee)
+                                    <form action="{{ route('master.employees.destroy', $emp) }}" method="POST" class="inline" onsubmit="return confirm('Hapus karyawan ini?')">
+                                        @csrf
+                                        @method('DELETE')
+                                        <button type="submit" class="text-rose-600 hover:underline font-semibold">Hapus</button>
+                                    </form>
+                                @endif
+
+                                @unless ($canUpdateEmployee || $canDeleteEmployee)
+                                    <span class="text-slate-400">—</span>
+                                @endunless
                             </td>
                         </tr>
                     @empty
@@ -192,6 +210,7 @@
     </div>
 
     {{-- Modal Tambah / Edit Karyawan --}}
+    @if ($canCreateEmployee || $canUpdateEmployee)
     <template x-teleport="body">
         <div
             x-cloak
@@ -320,6 +339,7 @@
             </div>
         </div>
     </template>
+    @endif
 </div>
 
 <script>
@@ -330,6 +350,8 @@
         return {
             departments,
             employees,
+            canCreate: Boolean(cfg.canCreate),
+            canUpdate: Boolean(cfg.canUpdate),
             urls: cfg.urls,
             photoPreview: null,
             modal: {
@@ -370,6 +392,7 @@
                 this.photoPreview = URL.createObjectURL(file);
             },
             openModal(emp = null) {
+                if (emp ? !this.canUpdate : !this.canCreate) return;
                 this.photoPreview = null;
                 this.modal.isEdit = !!emp;
                 this.modal.action = emp ? `${this.urls.updateBase}/${emp.id}` : this.urls.store;
@@ -405,6 +428,7 @@
                 this.modal.open = true;
             },
             openModalById(id) {
+                if (!this.canUpdate) return;
                 const found = this.employees.find(e => Number(e.id) === Number(id));
                 if (found) this.openModal(found);
             },

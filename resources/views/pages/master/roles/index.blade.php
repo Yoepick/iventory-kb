@@ -2,7 +2,7 @@
 
 @section('title', 'Hak Akses Role')
 @section('page_title', 'Hak Akses Role')
-@section('page_subtitle', 'Model relasi Role → Departemen & Level Jabatan ← Karyawan untuk kontrol tombol Approve & aksi')
+@section('page_subtitle', 'Model relasi Role → Departemen & Level Jabatan ← Karyawan untuk kontrol tombol View, Create, Update, Delete & Approve')
 
 @section('content')
 <div
@@ -39,22 +39,22 @@
         <div class="relative overflow-hidden bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm">
             <div class="absolute inset-x-0 top-0 h-1 bg-slate-900"></div>
             <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Total Role</p>
-            <p class="text-2xl font-extrabold text-slate-900 mt-2">{{ $stats['role_total'] }}</p>
+            <p class="text-2xl font-extrabold text-slate-900 mt-2 tabular-nums">{{ $stats['role_total'] }}</p>
         </div>
         <div class="relative overflow-hidden bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm">
             <div class="absolute inset-x-0 top-0 h-1 bg-emerald-500"></div>
             <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Role Aktif</p>
-            <p class="text-2xl font-extrabold text-slate-900 mt-2">{{ $stats['role_active'] }}</p>
+            <p class="text-2xl font-extrabold text-slate-900 mt-2 tabular-nums">{{ $stats['role_active'] }}</p>
         </div>
         <div class="relative overflow-hidden bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm">
             <div class="absolute inset-x-0 top-0 h-1 bg-indigo-600"></div>
             <p class="text-[11px] font-bold uppercase tracking-wider text-indigo-700">Total Permission</p>
-            <p class="text-2xl font-extrabold text-slate-900 mt-2">{{ $stats['permission_total'] }}</p>
+            <p class="text-2xl font-extrabold text-slate-900 mt-2 tabular-nums">{{ $stats['permission_total'] }}</p>
         </div>
         <div class="relative overflow-hidden bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm">
             <div class="absolute inset-x-0 top-0 h-1 bg-cyan-500"></div>
             <p class="text-[11px] font-bold uppercase tracking-wider text-cyan-700">Level Tertaut</p>
-            <p class="text-2xl font-extrabold text-slate-900 mt-2" x-text="linkedLevelsCount"></p>
+            <p class="text-2xl font-extrabold text-slate-900 mt-2 tabular-nums" x-text="linkedLevelsCount"></p>
         </div>
     </div>
 
@@ -64,7 +64,7 @@
             <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-slate-400 text-xs">⌕</span>
             <input type="text" x-model="search" placeholder="Cari role, permission, atau departemen..." class="w-full text-xs rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white pl-8 pr-3.5 py-2 focus:outline-none focus:border-indigo-500">
         </div>
-        <button type="button" @click="openRoleModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 text-white text-xs font-semibold shadow-sm">+ Tambah Role</button>
+        <button type="button" @click="openRoleModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 text-white text-xs font-semibold shadow-sm hover:opacity-95 transition">+ Tambah Role</button>
     </div>
 
     {{-- Daftar Card Role --}}
@@ -86,11 +86,11 @@
                     <div class="flex flex-wrap items-center gap-2 text-xs">
                         <button type="button" @click="openPermModal(role)" class="px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold transition inline-flex items-center gap-1.5">
                             <span>Hak Akses</span>
-                            <span class="px-1.5 rounded-full bg-indigo-700 text-white text-[10px] font-mono" x-text="(role.permissions || []).length"></span>
+                            <span class="px-1.5 rounded-full bg-indigo-700 text-white text-[10px] font-mono tabular-nums" x-text="(role.permissions || []).length"></span>
                         </button>
                         <button type="button" @click="openLevelLinkModal(role)" class="px-3 py-1.5 rounded-xl border border-cyan-200 bg-cyan-50 hover:bg-cyan-100 text-cyan-800 font-semibold transition inline-flex items-center gap-1.5">
                             <span>Departemen / Level</span>
-                            <span class="px-1.5 rounded-full bg-cyan-700 text-white text-[10px] font-mono" x-text="(role.job_levels || []).length"></span>
+                            <span class="px-1.5 rounded-full bg-cyan-700 text-white text-[10px] font-mono tabular-nums" x-text="(role.job_levels || []).length"></span>
                         </button>
                         <button type="button" @click="openRoleModal(role)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold">Edit</button>
                         <form :action="`${urls.roleUpdateBase}/${role.id}`" method="POST" class="inline" onsubmit="return confirm('Hapus role ini?')">
@@ -165,39 +165,190 @@
         </div>
     </template>
 
-    {{-- Modal Hak Akses (Permission) --}}
+    {{-- Modal Hak Akses (Tab Menu & Matrix Modul) --}}
     <template x-teleport="body">
         <div x-cloak x-show="permModal.open" @keydown.escape.window="permModal.open = false" class="inv-modal-backdrop flex items-center justify-center p-4 overflow-y-auto overscroll-contain">
-            <div @click.outside="permModal.open = false" class="bg-white rounded-2xl max-w-2xl w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
-                <div class="px-6 py-4 bg-slate-950 text-white flex items-center justify-between shrink-0">
-                    <div>
-                        <h3 class="text-sm font-bold" x-text="`Atur Hak Akses · ${permModal.roleCode}`"></h3>
-                        <p class="text-[11px] text-slate-400" x-text="permModal.roleName"></p>
+            <div @click.outside="permModal.open = false" class="bg-white rounded-2xl max-w-5xl w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+                {{-- Header --}}
+                <div class="px-6 py-4 bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 text-white flex items-center justify-between shrink-0">
+                    <div class="flex items-center gap-3">
+                        <span class="px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-indigo-500/20 text-cyan-300 border border-indigo-400/30" x-text="permModal.roleCode"></span>
+                        <div>
+                            <h3 class="text-sm font-bold leading-tight">Atur Hak Akses Role</h3>
+                            <p class="text-[11px] text-slate-300" x-text="permModal.roleName"></p>
+                        </div>
                     </div>
-                    <button type="button" @click="permModal.open = false" class="text-slate-400 hover:text-white text-xs">✕</button>
+                    <button type="button" @click="permModal.open = false" class="h-8 w-8 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition text-xs">✕</button>
                 </div>
-                <div class="px-5 py-3 border-b border-slate-100 bg-slate-50 shrink-0">
-                    <input type="text" x-model="permModal.query" placeholder="Cari modul, kode (mis. approve), atau nama permission..." class="w-full text-xs rounded-xl border border-slate-200 bg-white px-3 py-2 focus:outline-none focus:border-indigo-500">
+
+                {{-- Toolbar: Tab + Search + Presets --}}
+                <div class="px-5 py-3 border-b border-slate-200/80 bg-slate-50 shrink-0 space-y-2.5 text-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2.5">
+                        <div class="inline-flex p-1 rounded-xl bg-slate-200/70">
+                            <button
+                                type="button"
+                                @click="permModal.tab = 'modules'"
+                                class="px-3 py-1.5 rounded-lg font-semibold transition inline-flex items-center gap-1.5"
+                                :class="permModal.tab === 'modules' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'"
+                            >
+                                <span>Matrix Modul & Aksi</span>
+                                <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-indigo-50 text-indigo-700 tabular-nums" x-text="moduleSelectedTotal"></span>
+                            </button>
+                            <button
+                                type="button"
+                                @click="permModal.tab = 'menus'"
+                                class="px-3 py-1.5 rounded-lg font-semibold transition inline-flex items-center gap-1.5"
+                                :class="permModal.tab === 'menus' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'"
+                            >
+                                <span>Akses Menu</span>
+                                <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-cyan-50 text-cyan-700 tabular-nums" x-text="`${menuSelectedCount}/${menuPermissions.length}`"></span>
+                            </button>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <button type="button" @click="applyPreset('VIEW')" class="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 font-semibold text-slate-700 transition">+ View</button>
+                            <button type="button" @click="applyPreset('APPROVE')" class="px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 font-semibold text-amber-800 transition">+ Approve</button>
+                            <button type="button" @click="permModal.selectedIds = []" class="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 font-semibold text-rose-700 transition">Reset</button>
+                        </div>
+                    </div>
+
+                    <div class="relative">
+                        <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-slate-400 text-xs">⌕</span>
+                        <input
+                            type="text"
+                            x-model="permModal.query"
+                            placeholder="Cari modul, menu, atau kode permission (po, pr, qc, sales_order, currencies)..."
+                            class="w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3 py-2 focus:outline-none focus:border-indigo-500"
+                        >
+                    </div>
                 </div>
-                <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-slate-100">
-                    <template x-for="p in filteredPermissions" :key="p.id">
-                        <label class="flex items-center justify-between gap-3 px-5 py-2.5 hover:bg-indigo-50/50 cursor-pointer text-xs">
-                            <div class="flex items-center gap-3">
-                                <input type="checkbox" :checked="permModal.selectedIds.includes(Number(p.id))" @change="togglePerm(p.id)" class="rounded border-slate-300 text-indigo-600">
-                                <div>
-                                    <p class="font-semibold text-slate-900" x-text="p.name"></p>
-                                    <p class="text-[10px] font-mono text-slate-500" x-text="p.code"></p>
+
+                {{-- Tab 1: Matrix Modul & Aksi --}}
+                <div x-show="permModal.tab === 'modules'" class="flex-1 min-h-0 overflow-auto overscroll-contain">
+                    <table class="w-full text-left border-collapse text-xs">
+                        <thead class="sticky top-0 z-10 bg-white/95 backdrop-blur text-slate-600 uppercase text-[10px] tracking-wider border-b border-slate-200">
+                            <tr>
+                                <th class="px-4 py-2.5 font-bold">Modul & Ekstra</th>
+                                <th class="px-2 py-2.5 text-center font-bold w-14">All</th>
+                                <th class="px-2 py-2.5 text-center font-bold w-14">View</th>
+                                <th class="px-2 py-2.5 text-center font-bold w-14">Create</th>
+                                <th class="px-2 py-2.5 text-center font-bold w-14">Update</th>
+                                <th class="px-2 py-2.5 text-center font-bold w-14">Delete</th>
+                                <th class="px-2 py-2.5 text-center font-bold w-16">Approve</th>
+                                <th class="px-4 py-2.5 text-right font-bold w-28">Aksi</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            <template x-if="matrixRows.length === 0">
+                                <tr>
+                                    <td colspan="8" class="px-5 py-10 text-center text-slate-400">Tidak ada modul yang cocok.</td>
+                                </tr>
+                            </template>
+                            <template x-for="row in matrixRows" :key="row.module">
+                                <tr class="transition hover:bg-slate-50/90" :class="row.selectedCount > 0 && 'bg-indigo-50/35'">
+                                    <td class="px-4 py-2.5 align-middle">
+                                        <div class="flex items-center gap-2 flex-wrap">
+                                            <span class="font-mono font-bold text-slate-900 uppercase tracking-tight" x-text="row.module"></span>
+                                            <span
+                                                class="px-1.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums border"
+                                                :class="row.selectedCount === row.totalCount
+                                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                    : (row.selectedCount > 0 ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-slate-100 text-slate-500 border-slate-200')"
+                                                x-text="`${row.selectedCount}/${row.totalCount}`"
+                                            ></span>
+                                        </div>
+                                        <template x-if="row.extra.length > 0">
+                                            <div class="mt-1.5 flex flex-wrap gap-1.5">
+                                                <template x-for="ex in row.extra" :key="ex.id">
+                                                    <label class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[10px] cursor-pointer transition"
+                                                        :class="permModal.selectedIds.includes(Number(ex.id)) ? 'bg-indigo-50 border-indigo-200 text-indigo-900 font-medium' : 'bg-white border-slate-200 text-slate-600'">
+                                                        <input
+                                                            type="checkbox"
+                                                            :checked="permModal.selectedIds.includes(Number(ex.id))"
+                                                            @change="togglePerm(ex.id)"
+                                                            class="rounded border-slate-300 text-indigo-600"
+                                                        >
+                                                        <span class="font-mono" x-text="ex.code"></span>
+                                                    </label>
+                                                </template>
+                                            </div>
+                                        </template>
+                                    </td>
+
+                                    <template x-for="col in ['ALL', 'VIEW', 'CREATE', 'UPDATE', 'DELETE', 'APPROVE']" :key="col">
+                                        <td class="px-2 py-2.5 text-center align-middle">
+                                            <template x-if="row.slots[col]">
+                                                <label
+                                                    class="inline-flex items-center justify-center w-8 h-8 rounded-lg border cursor-pointer transition"
+                                                    :class="permModal.selectedIds.includes(Number(row.slots[col].id))
+                                                        ? (col === 'APPROVE' ? 'bg-amber-50 border-amber-300' : 'bg-indigo-50 border-indigo-300')
+                                                        : 'bg-white border-slate-200 hover:border-slate-300'"
+                                                    :title="`${row.slots[col].name} (${row.slots[col].code})`"
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        :checked="permModal.selectedIds.includes(Number(row.slots[col].id))"
+                                                        @change="toggleMatrixSlot(row, col)"
+                                                        class="h-4 w-4 rounded border-slate-300 focus:ring-indigo-500"
+                                                        :class="col === 'APPROVE' ? 'text-amber-600' : 'text-indigo-600'"
+                                                    >
+                                                </label>
+                                            </template>
+                                            <template x-if="!row.slots[col]">
+                                                <span class="text-slate-300 select-none">—</span>
+                                            </template>
+                                        </td>
+                                    </template>
+
+                                    <td class="px-4 py-2.5 text-right align-middle whitespace-nowrap text-[11px]">
+                                        <button type="button" @click="setModulePerms(row.items, true)" class="px-2 py-1 rounded-md text-indigo-700 hover:bg-indigo-50 font-semibold transition">Pilih</button>
+                                        <button type="button" @click="setModulePerms(row.items, false)" class="px-2 py-1 rounded-md text-slate-500 hover:bg-slate-100 transition">Kosong</button>
+                                    </td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </div>
+
+                {{-- Tab 2: Akses Menu --}}
+                <div x-show="permModal.tab === 'menus'" class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5">
+                    <div class="flex items-center justify-between mb-3 text-xs">
+                        <p class="text-slate-500">Kontrol visibilitas menu pada sidebar navigasi.</p>
+                        <div class="flex items-center gap-2 text-[11px]">
+                            <button type="button" @click="setModulePerms(filteredMenuPermissions, true)" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-semibold hover:bg-indigo-100">Pilih Semua</button>
+                            <button type="button" @click="setModulePerms(filteredMenuPermissions, false)" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200">Kosongkan</button>
+                        </div>
+                    </div>
+                    <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        <template x-for="m in filteredMenuPermissions" :key="m.id">
+                            <label
+                                class="flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition text-xs"
+                                :class="permModal.selectedIds.includes(Number(m.id)) ? 'bg-cyan-50/70 border-cyan-300 text-slate-900' : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-700'"
+                            >
+                                <input
+                                    type="checkbox"
+                                    :checked="permModal.selectedIds.includes(Number(m.id))"
+                                    @change="togglePerm(m.id)"
+                                    class="mt-0.5 h-4 w-4 rounded border-slate-300 text-cyan-600 shrink-0"
+                                >
+                                <div class="min-w-0">
+                                    <p class="font-semibold truncate" x-text="m.name"></p>
+                                    <p class="text-[10px] font-mono text-slate-500 truncate" x-text="m.code"></p>
                                 </div>
-                            </div>
-                            <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-mono text-[10px] uppercase" x-text="p.module"></span>
-                        </label>
-                    </template>
+                            </label>
+                        </template>
+                    </div>
                 </div>
-                <div class="px-5 py-3.5 border-t border-slate-100 bg-white flex items-center justify-between text-xs shrink-0">
-                    <span class="font-semibold text-slate-600" x-text="`${permModal.selectedIds.length} permission dipilih`"></span>
+
+                {{-- Footer --}}
+                <div class="px-5 py-3.5 border-t border-slate-200/80 bg-white flex items-center justify-between text-xs shrink-0">
+                    <div class="flex items-center gap-2">
+                        <span class="h-2 w-2 rounded-full bg-indigo-600"></span>
+                        <span class="font-semibold text-slate-700 tabular-nums" x-text="`${permModal.selectedIds.length} permission dipilih`"></span>
+                    </div>
                     <div class="flex gap-2">
-                        <button type="button" @click="permModal.open = false" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold">Batal</button>
-                        <button type="button" :disabled="permModal.saving" @click="savePermissions()" class="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold disabled:opacity-60" x-text="permModal.saving ? 'Menyimpan...' : 'Simpan Hak Akses'"></button>
+                        <button type="button" @click="permModal.open = false" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-semibold">Batal</button>
+                        <button type="button" :disabled="permModal.saving" @click="savePermissions()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold disabled:opacity-60 transition" x-text="permModal.saving ? 'Menyimpan...' : 'Simpan Hak Akses'"></button>
                     </div>
                 </div>
             </div>
@@ -238,7 +389,7 @@
                     </template>
                 </div>
                 <div class="px-5 py-3.5 border-t border-slate-100 bg-white flex items-center justify-between text-xs shrink-0">
-                    <span class="font-semibold text-slate-600" x-text="`${levelLinkModal.selectedIds.length} level dipilih`"></span>
+                    <span class="font-semibold text-slate-600 tabular-nums" x-text="`${levelLinkModal.selectedIds.length} level dipilih`"></span>
                     <div class="flex gap-2">
                         <button type="button" @click="levelLinkModal.open = false" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold">Batal</button>
                         <button type="button" :disabled="levelLinkModal.saving" @click="saveJobLevels()" class="px-4 py-2 rounded-xl bg-cyan-600 text-white font-semibold disabled:opacity-60" x-text="levelLinkModal.saving ? 'Menyimpan...' : 'Simpan Tautan'"></button>
@@ -260,7 +411,16 @@
             csrfToken: cfg.csrfToken,
             urls: cfg.urls,
             roleModal: { open: false, isEdit: false, action: '', form: { code: '', name: '', description: '', is_active: true } },
-            permModal: { open: false, saving: false, roleId: null, roleCode: '', roleName: '', query: '', selectedIds: [] },
+            permModal: {
+                open: false,
+                saving: false,
+                tab: 'modules',
+                roleId: null,
+                roleCode: '',
+                roleName: '',
+                query: '',
+                selectedIds: [],
+            },
             levelLinkModal: { open: false, saving: false, roleId: null, roleCode: '', query: '', selectedIds: [] },
             init() {
                 const shell = document.body._x_dataStack?.[0];
@@ -277,10 +437,100 @@
                     || (r.job_levels || []).some(l => [l.code, l.name, l.department?.code].some(v => (v || '').toLowerCase().includes(q)))
                 );
             },
-            get filteredPermissions() {
+            isMenuPermission(p) {
+                const mod = (p.module || '').toLowerCase();
+                const code = (p.code || '').toLowerCase();
+                return mod.startsWith('menu_') || code.startsWith('menu.');
+            },
+            get menuPermissions() {
+                return this.permissions.filter(p => this.isMenuPermission(p));
+            },
+            get filteredMenuPermissions() {
                 const q = this.permModal.query.trim().toLowerCase();
-                if (!q) return this.permissions;
-                return this.permissions.filter(p => [p.module, p.action, p.code, p.name].some(v => (v || '').toLowerCase().includes(q)));
+                if (!q) return this.menuPermissions;
+                return this.menuPermissions.filter(p => [p.module, p.code, p.name].some(v => (v || '').toLowerCase().includes(q)));
+            },
+            get menuSelectedCount() {
+                return this.menuPermissions.filter(p => this.permModal.selectedIds.includes(Number(p.id))).length;
+            },
+            get moduleSelectedTotal() {
+                return this.permissions.filter(p => !this.isMenuPermission(p) && this.permModal.selectedIds.includes(Number(p.id))).length;
+            },
+            detectAction(p) {
+                const raw = (p.action || '').toUpperCase();
+                if (raw === 'ALL') return 'ALL';
+                if (raw === 'APPROVAL') return 'APPROVE';
+                if (raw) return raw;
+                const code = (p.code || '').toLowerCase();
+                if (code.endsWith('.all')) return 'ALL';
+                if (code.includes('approve')) return 'APPROVE';
+                if (code.includes('delete') || code.includes('destroy')) return 'DELETE';
+                if (code.includes('update') || code.includes('edit')) return 'UPDATE';
+                if (code.includes('create') || code.includes('store')) return 'CREATE';
+                return 'VIEW';
+            },
+            get matrixRows() {
+                const q = this.permModal.query.trim().toLowerCase();
+                const groups = new Map();
+
+                for (const p of this.permissions) {
+                    if (this.isMenuPermission(p)) continue;
+                    const mod = (p.module || 'GENERAL').toLowerCase();
+                    if (!groups.has(mod)) groups.set(mod, []);
+                    groups.get(mod).push(p);
+                }
+
+                const rows = [];
+                for (const [module, items] of groups.entries()) {
+                    const matches = !q || module.includes(q) || items.some(p =>
+                        [p.code, p.name, p.action].some(v => (v || '').toLowerCase().includes(q))
+                    );
+                    if (!matches) continue;
+
+                    const slots = { ALL: null, VIEW: null, CREATE: null, UPDATE: null, DELETE: null, APPROVE: null };
+                    const extra = [];
+
+                    for (const p of items) {
+                        const act = this.detectAction(p);
+                        const code = (p.code || '').toLowerCase();
+                        if (act === 'ALL' || code.endsWith('.all')) {
+                            slots.ALL = slots.ALL || p;
+                        } else if (slots[act] === null && Object.prototype.hasOwnProperty.call(slots, act)) {
+                            slots[act] = p;
+                        } else {
+                            extra.push(p);
+                        }
+                    }
+
+                    const selectedCount = items.filter(p => this.permModal.selectedIds.includes(Number(p.id))).length;
+                    rows.push({ module, items, slots, extra, selectedCount, totalCount: items.length });
+                }
+
+                return rows.sort((a, b) => a.module.localeCompare(b.module));
+            },
+            setModulePerms(items, checked) {
+                const ids = items.map(p => Number(p.id));
+                if (checked) {
+                    this.permModal.selectedIds = Array.from(new Set([...this.permModal.selectedIds, ...ids]));
+                } else {
+                    this.permModal.selectedIds = this.permModal.selectedIds.filter(id => !ids.includes(id));
+                }
+            },
+            toggleMatrixSlot(row, col) {
+                const perm = row.slots[col];
+                if (!perm) return;
+                const willCheck = !this.permModal.selectedIds.includes(Number(perm.id));
+                this.togglePerm(perm.id);
+
+                if (col === 'ALL' && willCheck) {
+                    this.setModulePerms(row.items, true);
+                }
+            },
+            applyPreset(action) {
+                const targetIds = this.permissions
+                    .filter(p => !this.isMenuPermission(p) && this.detectAction(p) === action)
+                    .map(p => Number(p.id));
+                this.permModal.selectedIds = Array.from(new Set([...this.permModal.selectedIds, ...targetIds]));
             },
             get filteredLinkDepartments() {
                 const q = this.levelLinkModal.query.trim().toLowerCase();
@@ -302,6 +552,7 @@
                 this.permModal = {
                     open: true,
                     saving: false,
+                    tab: 'modules',
                     roleId: Number(role.id),
                     roleCode: role.code,
                     roleName: role.name,

@@ -98,27 +98,46 @@
                 return true;
             }
             if (method_exists($authEmployee, 'hasPermission')) {
-                return $authEmployee->hasPermission($code);
+                if ($authEmployee->hasPermission($code)) {
+                    return true;
+                }
+                if (str_contains($code, '.')) {
+                    $module = explode('.', $code, 2)[0];
+                    if ($authEmployee->hasPermission($module . '.all')) {
+                        return true;
+                    }
+                }
             }
 
             return false;
         };
 
-        $canMenuSo = $canPerm('menu.sales_order.view');
-        $canMenuPr = $canPerm('menu.pr.view');
-        $canMenuPo = $canPerm('menu.po.view');
-        $canMenuPpic = $canPerm('menu.ppic.view');
-        $canMenuQc = $canPerm('menu.qc.view');
-        $canMenuMaster = $canPerm('menu.master.view');
-        $canMenuDept = $canPerm('menu.departments.view');
-        $canMenuEmp = $canPerm('menu.employees.view');
-        $canMenuRoles = $canPerm('menu.roles.view');
+        $canMenuSo = $canPerm('menu.sales_order.view') || $canPerm('sales_order.view');
+        $canMenuPr = $canPerm('menu.pr.view') || $canPerm('pr.view');
+        $canMenuPo = $canPerm('menu.po.view') || $canPerm('po.view');
+        $canMenuPpic = $canPerm('menu.ppic.view') || $canPerm('ppic.view');
+        $canMenuQc = $canPerm('menu.qc.view') || $canPerm('qc.view');
+        $canMenuMaster = $canPerm('menu.master.view') || $canPerm('master.view');
+        $canMenuCurrencies = $canPerm('menu.currencies.view') || $canPerm('currencies.view') || $canMenuMaster;
+        $canMenuDept = $canPerm('menu.departments.view') || $canPerm('departments.view');
+        $canMenuEmp = $canPerm('menu.employees.view') || $canPerm('employees.view');
+        $canMenuRoles = $canPerm('menu.roles.view') || $canPerm('roles.view');
         $canApproveSoCreate = $canPerm('sales_order.create.approve');
         $canApproveAny = $canApproveSoCreate
             || $canPerm('sales_order.approve')
             || $canPerm('pr.approve')
             || $canPerm('po.approve')
             || $canPerm('qc.approve');
+
+        $isItemBomProdOpen = request()->is(
+            'master/units*',
+            'master/item-categories*',
+            'master/items*',
+            'master/boms*',
+            'master/work-centers*',
+            'master/qc-parameters*',
+            'master/currencies*'
+        );
     @endphp
 
     {{-- Toast Notification --}}
@@ -229,7 +248,7 @@
                                 <span class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-emerald-500/20 text-emerald-300">APV SO</span>
                             @endif
                         </a>
-                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Master BOM & Spec</a>
+                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.boms.index') ? route('master.boms.index') : '#' }}" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Master BOM & Spec</a>
                     </div>
                 </div>
                 @endif
@@ -332,8 +351,8 @@
                 @endif
 
                 {{-- Group Master Data --}}
-                @if ($canMenuMaster ||$canMenuDept || $canMenuEmp ||$canMenuRoles)
-                <div x-data="{ open: {{ request()->is('master*') ? 'true' : 'false' }} }">
+                @if ($canMenuMaster || $canMenuCurrencies || $canMenuDept || $canMenuEmp || $canMenuRoles || $canMenuPpic || $canMenuQc)
+                <div x-data="{ open: {{ (request()->is('master*') || $isItemBomProdOpen) ? 'true' : 'false' }} }">
                     <button
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
                         class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
@@ -379,6 +398,92 @@
                             </svg>
                             <span class="leading-snug">Hak Akses Role</span>
                         </a>
+                        @endif
+
+                        {{-- Sub-grup: Item, BOM & Produksi di dalam Master Data --}}
+                        @if ($canMenuMaster || $canMenuCurrencies || $canMenuPpic || $canMenuQc)
+                        <div class="pt-1.5 mt-1.5 border-t border-slate-800/70 space-y-0.5">
+                            <p class="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">Item, BOM & Produksi</p>
+
+                            @if ($canMenuMaster || $canMenuPpic)
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('master.units.index') ? route('master.units.index') : '#' }}"
+                                title="Satuan (UOM)"
+                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/units*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <svg class="w-4 h-4 shrink-0 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M3 6h18M6 6v12m4-12v6m4-6v12m4-12v6M3 18h18"/>
+                                </svg>
+                                <span class="truncate">Satuan (UOM)</span>
+                            </a>
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('master.item-categories.index') ? route('master.item-categories.index') : '#' }}"
+                                title="Kategori Item"
+                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/item-categories*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <svg class="w-4 h-4 shrink-0 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/>
+                                </svg>
+                                <span class="truncate">Kategori Item</span>
+                            </a>
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('master.items.index') ? route('master.items.index') : '#' }}"
+                                title="Master Item / SKU"
+                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/items*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <svg class="w-4 h-4 shrink-0 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/>
+                                </svg>
+                                <span class="truncate">Master Item / SKU</span>
+                            </a>
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('master.boms.index') ? route('master.boms.index') : '#' }}"
+                                title="Bill of Materials (BOM)"
+                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/boms*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <svg class="w-4 h-4 shrink-0 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/>
+                                </svg>
+                                <span class="truncate">Bill of Materials (BOM)</span>
+                            </a>
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('master.work-centers.index') ? route('master.work-centers.index') : '#' }}"
+                                title="Work Center / Lini"
+                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/work-centers*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <svg class="w-4 h-4 shrink-0 text-fuchsia-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                                </svg>
+                                <span class="truncate">Work Center / Lini</span>
+                            </a>
+                            @endif
+
+                            @if ($canMenuCurrencies || $canMenuPpic)
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('master.currencies.index') ? route('master.currencies.index') : '#' }}"
+                                title="Currency"
+                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/currencies*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <svg class="w-4 h-4 shrink-0 text-amber-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                                </svg>
+                                <span class="truncate">Currency</span>
+                            </a>
+                            @endif
+
+                            @if ($canMenuMaster || $canMenuQc)
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('master.qc-parameters.index') ? route('master.qc-parameters.index') : '#' }}"
+                                title="Standar QC"
+                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/qc-parameters*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <svg class="w-4 h-4 shrink-0 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                                </svg>
+                                <span class="truncate">Standar QC</span>
+                            </a>
+                            @endif
+                        </div>
                         @endif
                     </div>
                 </div>
@@ -431,7 +536,7 @@
                             {{ $authEmployee?->name ?? ($authUser?->name ?? 'Dev Mode (No Login)') }}
                         </p>
                         <p class="text-[11px] text-slate-400 truncate">
-                            {{ $authEmployee?->jobLevel?->code ? ($authEmployee->department?->code . ' · ' .$authEmployee->jobLevel->code) : 'PPIC & Multi Gudang' }}
+                            {{ $authEmployee?->jobLevel?->code ? ($authEmployee->department?->code . ' · ' . $authEmployee->jobLevel->code) : 'PPIC & Multi Gudang' }}
                         </p>
                     </div>
                     @if ($hasAuthUser && \Illuminate\Support\Facades\Route::has('logout'))

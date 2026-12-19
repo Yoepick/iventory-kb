@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Department;
 use App\Models\Employee;
 use App\Models\JobLevel;
+use App\Support\PermissionGate;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -18,6 +19,8 @@ class DepartmentController extends Controller
 {
     public function index(Request $request): View
     {
+        abort_unless(PermissionGate::allows('department', 'view'), 403, 'Anda tidak memiliki hak akses View Departemen.');
+
         $departments = Department::query()
             ->with([
                 'jobLevels' => fn ($q) => $q
@@ -46,6 +49,8 @@ class DepartmentController extends Controller
 
     public function storeDepartment(Request $request): RedirectResponse
     {
+        abort_unless(PermissionGate::allows('department', 'create'), 403, 'Anda tidak memiliki hak akses Create Departemen.');
+
         $data = $request->validate([
             'code' => ['required', 'string', 'max:32', 'alpha_dash', 'unique:departments,code'],
             'name' => ['required', 'string', 'max:120'],
@@ -67,6 +72,8 @@ class DepartmentController extends Controller
 
     public function updateDepartment(Request $request, Department $department): RedirectResponse
     {
+        abort_unless(PermissionGate::allows('department', 'update'), 403, 'Anda tidak memiliki hak akses Update Departemen.');
+
         $data = $request->validate([
             'code' => ['required', 'string', 'max:32', 'alpha_dash', Rule::unique('departments', 'code')->ignore($department->id)],
             'name' => ['required', 'string', 'max:120'],
@@ -88,6 +95,8 @@ class DepartmentController extends Controller
 
     public function destroyDepartment(Department $department): RedirectResponse
     {
+        abort_unless(PermissionGate::allows('department', 'delete'), 403, 'Anda tidak memiliki hak akses Delete Departemen.');
+
         try {
             $code = $department->code;
             $department->delete();
@@ -104,6 +113,8 @@ class DepartmentController extends Controller
 
     public function storeJobLevel(Request $request): RedirectResponse
     {
+        abort_unless(PermissionGate::allows('department', 'create'), 403, 'Anda tidak memiliki hak akses Create Level Jabatan.');
+
         $data = $request->validate([
             'department_id' => ['required', 'exists:departments,id'],
             'code' => [
@@ -135,6 +146,8 @@ class DepartmentController extends Controller
 
     public function updateJobLevel(Request $request, JobLevel $jobLevel): RedirectResponse
     {
+        abort_unless(PermissionGate::allows('department', 'update'), 403, 'Anda tidak memiliki hak akses Update Level Jabatan.');
+
         $data = $request->validate([
             'department_id' => ['required', 'exists:departments,id'],
             'code' => [
@@ -168,6 +181,8 @@ class DepartmentController extends Controller
 
     public function destroyJobLevel(JobLevel $jobLevel): RedirectResponse
     {
+        abort_unless(PermissionGate::allows('department', 'delete'), 403, 'Anda tidak memiliki hak akses Delete Level Jabatan.');
+
         $code = $jobLevel->code;
         $jobLevel->delete();
 
@@ -175,8 +190,11 @@ class DepartmentController extends Controller
             ->route('master.departments.index', ['tab' => 'levels'])
             ->with('toast', ['title' => 'Level Jabatan Dihapus', 'message' => "Level {$code} telah dihapus."]);
     }
+
     public function syncLevelEmployees(Request $request, JobLevel $level): JsonResponse
     {
+        abort_unless(PermissionGate::allows('department', 'update'), 403, 'Anda tidak memiliki hak akses Update Karyawan Level.');
+
         $validated = $request->validate([
             'employee_ids' => ['nullable', 'array'],
             'employee_ids.*' => ['integer', 'exists:employees,id'],
@@ -200,18 +218,15 @@ class DepartmentController extends Controller
 
         DB::transaction(function () use ($level, $selectedIds, $detachedIds, $mode) {
             if ($mode === 'replace') {
-                // Lepas semua karyawan yang sebelumnya di level ini tapi tidak lagi dicentang
                 Employee::where('job_level_id', $level->id)
                     ->when($selectedIds->isNotEmpty(), fn ($q) => $q->whereNotIn('id', $selectedIds))
                     ->update(['job_level_id' => null]);
             } elseif ($detachedIds->isNotEmpty()) {
-                // Lepas eksplisit karyawan yang di-uncheck pada mode add
                 Employee::where('job_level_id', $level->id)
                     ->whereIn('id', $detachedIds)
                     ->update(['job_level_id' => null]);
             }
 
-            // Pindahkan / tautkan karyawan terpilih -> otomatis lepas dari departemen & level sebelumnya
             if ($selectedIds->isNotEmpty()) {
                 Employee::whereIn('id', $selectedIds)->update([
                     'department_id' => $level->department_id,

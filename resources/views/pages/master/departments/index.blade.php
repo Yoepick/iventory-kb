@@ -5,10 +5,19 @@
 @section('page_subtitle', 'Struktur terpadu Departemen dan Level Jabatan berelasi dalam satu layar')
 
 @section('content')
+@php
+    $canCreateDept = \App\Support\PermissionGate::allows('department', 'create');
+    $canUpdateDept = \App\Support\PermissionGate::allows('department', 'update');
+    $canDeleteDept = \App\Support\PermissionGate::allows('department', 'delete');
+@endphp
+
 <div
     x-data="departmentUnified({
         departments: @js($departments),
         employees: @js($employees),
+        canCreate: @js($canCreateDept),
+        canUpdate: @js($canUpdateDept),
+        canDelete: @js($canDeleteDept),
         csrfToken: @js(csrf_token()),
         urls: {
             deptStore: @js(route('master.departments.store')),
@@ -94,7 +103,9 @@
                 </svg>
                 <span x-text="allLevelsHidden ? 'Tampilkan Semua Level' : 'Sembunyikan Semua Level'"></span>
             </button>
-            <button type="button" @click="openDeptModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs font-semibold shadow-md shadow-indigo-600/20 transition">+ Departemen</button>
+            @if ($canCreateDept)
+                <button type="button" @click="openDeptModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-xs font-semibold shadow-md shadow-indigo-600/20 transition">+ Departemen</button>
+            @endif
         </div>
     </div>
 
@@ -122,13 +133,19 @@
                             </svg>
                             <span x-text="isDeptCollapsed(dept.id) ? 'Show Level' : 'Hide Level'"></span>
                         </button>
-                        <button type="button" @click="openLevelModal(null, dept.id)" class="px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-white font-semibold transition shadow-sm">+ Level</button>
-                        <button type="button" @click="openDeptModal(dept)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold transition">Edit</button>
-                        <form :action="`${urls.deptUpdateBase}/${dept.id}`" method="POST" class="inline" onsubmit="return confirm('Hapus departemen ini?')">
-                            @csrf
-                            @method('DELETE')
-                            <button type="submit" class="px-3 py-1.5 rounded-xl border border-rose-200/90 bg-rose-50/80 hover:bg-rose-100 text-rose-700 font-semibold transition">Hapus</button>
-                        </form>
+                        <template x-if="canCreate">
+                            <button type="button" @click="openLevelModal(null, dept.id)" class="px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-white font-semibold transition shadow-sm">+ Level</button>
+                        </template>
+                        <template x-if="canUpdate">
+                            <button type="button" @click="openDeptModal(dept)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold transition">Edit</button>
+                        </template>
+                        <template x-if="canDelete">
+                            <form :action="`${urls.deptUpdateBase}/${dept.id}`" method="POST" class="inline" onsubmit="return confirm('Hapus departemen ini?')">
+                                @csrf
+                                @method('DELETE')
+                                <button type="submit" class="px-3 py-1.5 rounded-xl border border-rose-200/90 bg-rose-50/80 hover:bg-rose-100 text-rose-700 font-semibold transition">Hapus</button>
+                            </form>
+                        </template>
                     </div>
                 </div>
 
@@ -137,7 +154,9 @@
                     <template x-if="!(dept.job_levels && dept.job_levels.length)">
                         <div class="px-5 py-4 text-xs text-slate-500 flex items-center justify-between">
                             <span>Belum ada level jabatan di departemen ini.</span>
-                            <button type="button" @click="openLevelModal(null, dept.id)" class="text-indigo-600 font-semibold hover:underline">Tambah level pertama</button>
+                            <template x-if="canCreate">
+                                <button type="button" @click="openLevelModal(null, dept.id)" class="text-indigo-600 font-semibold hover:underline">Tambah level pertama</button>
+                            </template>
                         </div>
                     </template>
 
@@ -154,21 +173,30 @@
                                 <div class="flex items-center gap-2.5">
                                     <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold border" :class="lvl.is_active ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80' : 'bg-slate-100 text-slate-500 border-slate-200'" x-text="lvl.is_active ? 'Aktif' : 'Nonaktif'"></span>
 
-                                    <button
-                                        type="button"
-                                        @click="openLinkModal(dept, lvl)"
-                                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-cyan-200 bg-cyan-50/80 hover:bg-cyan-100 text-cyan-800 font-semibold transition"
-                                    >
-                                        <span>Tautkan Karyawan</span>
-                                        <span class="px-1.5 py-0 rounded-full bg-cyan-700 text-white text-[10px] font-mono" x-text="(lvl.employees || []).length"></span>
-                                    </button>
+                                    <template x-if="canUpdate">
+                                        <button
+                                            type="button"
+                                            @click="openLinkModal(dept, lvl)"
+                                            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-cyan-200 bg-cyan-50/80 hover:bg-cyan-100 text-cyan-800 font-semibold transition"
+                                        >
+                                            <span>Tautkan Karyawan</span>
+                                            <span class="px-1.5 py-0 rounded-full bg-cyan-700 text-white text-[10px] font-mono" x-text="(lvl.employees || []).length"></span>
+                                        </button>
+                                    </template>
+                                    <template x-if="!canUpdate">
+                                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-600 text-[10px] font-mono" x-text="`${(lvl.employees || []).length} karyawan`"></span>
+                                    </template>
 
-                                    <button type="button" @click="openLevelModal(lvl)" class="text-indigo-600 hover:text-indigo-800 hover:underline font-semibold">Edit</button>
-                                    <form :action="`${urls.levelUpdateBase}/${lvl.id}`" method="POST" class="inline" onsubmit="return confirm('Hapus level jabatan ini?')">
-                                        @csrf
-                                        @method('DELETE')
-                                        <button type="submit" class="text-rose-600 hover:text-rose-800 hover:underline font-semibold">Hapus</button>
-                                    </form>
+                                    <template x-if="canUpdate">
+                                        <button type="button" @click="openLevelModal(lvl)" class="text-indigo-600 hover:text-indigo-800 hover:underline font-semibold">Edit</button>
+                                    </template>
+                                    <template x-if="canDelete">
+                                        <form :action="`${urls.levelUpdateBase}/${lvl.id}`" method="POST" class="inline" onsubmit="return confirm('Hapus level jabatan ini?')">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="text-rose-600 hover:text-rose-800 hover:underline font-semibold">Hapus</button>
+                                        </form>
+                                    </template>
                                 </div>
                             </div>
 
@@ -180,8 +208,10 @@
                                 <template x-for="emp in (lvl.employees || [])" :key="emp.id">
                                     <button
                                         type="button"
-                                        @click="openLinkModal(dept, lvl)"
-                                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-800 border border-slate-200/80 text-[10px] font-medium transition"
+                                        :disabled="!canUpdate"
+                                        @click="canUpdate && openLinkModal(dept, lvl)"
+                                        :class="canUpdate ? 'hover:bg-indigo-50 hover:text-indigo-800 cursor-pointer' : 'cursor-default'"
+                                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200/80 text-[10px] font-medium transition"
                                         x-text="`${emp.name} (${emp.nik})`"
                                     ></button>
                                 </template>
@@ -200,6 +230,7 @@
     </div>
 
     {{-- Modal Tautkan Karyawan --}}
+    @if ($canUpdateDept)
     <template x-teleport="body">
         <div
             x-cloak
@@ -226,7 +257,6 @@
                 x-transition:leave-end="opacity-0 scale-95 translate-y-2"
                 class="bg-white rounded-2xl max-w-2xl w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200 my-auto"
             >
-                {{-- Header (Fixed) --}}
                 <div class="px-6 py-4 bg-slate-950 text-white flex items-center justify-between gap-3 shrink-0">
                     <div class="min-w-0">
                         <h3 class="text-sm font-bold truncate" x-text="`Tautkan Karyawan · ${linkModal.deptCode} / ${linkModal.levelCode}`"></h3>
@@ -235,7 +265,6 @@
                     <button type="button" @click="linkModal.open = false" class="h-7 w-7 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 text-xs transition">✕</button>
                 </div>
 
-                {{-- Search & Filter Bar (Fixed) --}}
                 <div class="px-5 pt-4 pb-3 border-b border-slate-100 bg-slate-50/70 space-y-2.5 text-xs shrink-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <div class="relative flex-1 min-w-[200px]">
@@ -256,10 +285,7 @@
                             >✕</button>
                         </div>
 
-                        <select
-                            x-model="linkModal.scope"
-                            class="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-slate-700 font-semibold focus:outline-none focus:border-indigo-500"
-                        >
+                        <select x-model="linkModal.scope" class="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-slate-700 font-semibold focus:outline-none focus:border-indigo-500">
                             <option value="all">Semua Karyawan</option>
                             <option value="other_dept">Tertaut Dept Lain</option>
                             <option value="unassigned">Belum Ditautkan</option>
@@ -267,10 +293,7 @@
                             <option value="dept">Dept Ini</option>
                         </select>
 
-                        <select
-                            x-model="linkModal.mode"
-                            class="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-slate-700 font-semibold focus:outline-none focus:border-indigo-500"
-                        >
+                        <select x-model="linkModal.mode" class="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-slate-700 font-semibold focus:outline-none focus:border-indigo-500">
                             <option value="replace">Sinkronkan</option>
                             <option value="add">Tambahkan saja</option>
                         </select>
@@ -285,7 +308,6 @@
                     </div>
                 </div>
 
-                {{-- Scrollable Employee List --}}
                 <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-slate-100">
                     <template x-if="filteredLinkEmployees.length === 0">
                         <div class="px-6 py-10 text-center text-xs text-slate-400">
@@ -310,49 +332,16 @@
                             </div>
 
                             <div class="flex items-center gap-1.5 shrink-0">
-                                {{-- Sudah tertaut di level & departemen ini --}}
-                                <span
-                                    x-show="Number(emp.department_id) === Number(linkModal.deptId) && Number(emp.job_level_id) === Number(linkModal.levelId)"
-                                    class="text-[10px] px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold"
-                                >
-                                    Tertaut di sini
-                                </span>
-
-                                {{-- Tertaut di departemen lain (atau level lain) dan ikut dicentang --}}
-                                <span
-                                    x-show="linkModal.selectedIds.includes(Number(emp.id)) && (Number(emp.department_id) !== Number(linkModal.deptId) || Number(emp.job_level_id) !== Number(linkModal.levelId)) && emp.department_id"
-                                    class="text-[10px] px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-semibold"
-                                >
-                                    Pindah
-                                </span>
-
-                                {{-- Tertaut di departemen lain (belum dicentang) --}}
-                                <span
-                                    x-show="!linkModal.selectedIds.includes(Number(emp.id)) && emp.department_id && Number(emp.department_id) !== Number(linkModal.deptId)"
-                                    class="text-[10px] px-2 py-0.5 rounded-md bg-orange-50 text-orange-800 border border-orange-200 font-semibold"
-                                    x-text="`Tertaut di ${emp.department?.code || 'Dept Lain'}${emp.job_level?.code ? ' · ' + emp.job_level.code : ''}`"
-                                ></span>
-
-                                {{-- Tertaut di departemen sama tapi level lain (belum dicentang) --}}
-                                <span
-                                    x-show="!linkModal.selectedIds.includes(Number(emp.id)) && emp.department_id && Number(emp.department_id) === Number(linkModal.deptId) && Number(emp.job_level_id) !== Number(linkModal.levelId)"
-                                    class="text-[10px] px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 font-semibold"
-                                    x-text="`Level lain (${emp.job_level?.code || '-'})`"
-                                ></span>
-
-                                {{-- Belum tertaut sama sekali --}}
-                                <span
-                                    x-show="!emp.department_id"
-                                    class="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-400 italic border border-dashed border-slate-300"
-                                >
-                                    Belum ditautkan
-                                </span>
+                                <span x-show="Number(emp.department_id) === Number(linkModal.deptId) && Number(emp.job_level_id) === Number(linkModal.levelId)" class="text-[10px] px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">Tertaut di sini</span>
+                                <span x-show="linkModal.selectedIds.includes(Number(emp.id)) && (Number(emp.department_id) !== Number(linkModal.deptId) || Number(emp.job_level_id) !== Number(linkModal.levelId)) && emp.department_id" class="text-[10px] px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-semibold">Pindah</span>
+                                <span x-show="!linkModal.selectedIds.includes(Number(emp.id)) && emp.department_id && Number(emp.department_id) !== Number(linkModal.deptId)" class="text-[10px] px-2 py-0.5 rounded-md bg-orange-50 text-orange-800 border border-orange-200 font-semibold" x-text="`Tertaut di ${emp.department?.code || 'Dept Lain'}${emp.job_level?.code ? ' · ' + emp.job_level.code : ''}`"></span>
+                                <span x-show="!linkModal.selectedIds.includes(Number(emp.id)) && emp.department_id && Number(emp.department_id) === Number(linkModal.deptId) && Number(emp.job_level_id) !== Number(linkModal.levelId)" class="text-[10px] px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 font-semibold" x-text="`Level lain (${emp.job_level?.code || '-'})`"></span>
+                                <span x-show="!emp.department_id" class="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-400 italic border border-dashed border-slate-300">Belum ditautkan</span>
                             </div>
                         </label>
                     </template>
                 </div>
 
-                {{-- Footer (Fixed) --}}
                 <div class="px-5 py-3.5 border-t border-slate-100 bg-white flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
                     <span class="text-[11px] font-semibold text-slate-700" x-text="`${linkModal.selectedIds.length} karyawan dipilih`"></span>
                     <div class="flex gap-2">
@@ -370,8 +359,10 @@
             </div>
         </div>
     </template>
+    @endif
 
     {{-- Modal Departemen --}}
+    @if ($canCreateDept || $canUpdateDept)
     <template x-teleport="body">
         <div
             x-cloak
@@ -503,6 +494,7 @@
             </div>
         </div>
     </template>
+    @endif
 </div>
 
 <script>
@@ -521,6 +513,9 @@
             expandedDeptIds: expandedIds,
             departments: cfg.departments || [],
             employees: cfg.employees || [],
+            canCreate: Boolean(cfg.canCreate),
+            canUpdate: Boolean(cfg.canUpdate),
+            canDelete: Boolean(cfg.canDelete),
             csrfToken: cfg.csrfToken,
             urls: cfg.urls,
             deptModal: { open: false, isEdit: false, action: '', form: { code: '', name: '', description: '', is_active: true } },
@@ -597,28 +592,16 @@
                     const isAssigned = Boolean(e.department_id);
                     const isOtherDept = isAssigned && Number(e.department_id) !== Number(this.linkModal.deptId);
 
-                    if (this.linkModal.scope === 'other_dept' && !isOtherDept) {
-                        return false;
-                    }
-                    if (this.linkModal.scope === 'unassigned' && isAssigned) {
-                        return false;
-                    }
-                    if (this.linkModal.scope === 'selected' && !this.linkModal.selectedIds.includes(id)) {
-                        return false;
-                    }
-                    if (this.linkModal.scope === 'dept' && Number(e.department_id) !== Number(this.linkModal.deptId)) {
-                        return false;
-                    }
+                    if (this.linkModal.scope === 'other_dept' && !isOtherDept) return false;
+                    if (this.linkModal.scope === 'unassigned' && isAssigned) return false;
+                    if (this.linkModal.scope === 'selected' && !this.linkModal.selectedIds.includes(id)) return false;
+                    if (this.linkModal.scope === 'dept' && Number(e.department_id) !== Number(this.linkModal.deptId)) return false;
                     if (!q) return true;
 
                     const haystack = [
-                        e.name,
-                        e.nik,
-                        e.username,
-                        e.department?.code,
-                        e.department?.name,
-                        e.job_level?.code,
-                        e.job_level?.name,
+                        e.name, e.nik, e.username,
+                        e.department?.code, e.department?.name,
+                        e.job_level?.code, e.job_level?.name,
                         isOtherDept ? `tertaut di ${e.department?.code || ''}` : '',
                         !isAssigned ? 'belum ditautkan' : 'tertaut',
                     ].join(' ').toLowerCase();
@@ -635,6 +618,7 @@
                 this.linkModal.selectedIds = this.linkModal.selectedIds.filter(id => !removeSet.has(id));
             },
             openLinkModal(dept, lvl) {
+                if (!this.canUpdate) return;
                 const initialIds = (lvl.employees || []).map(e => Number(e.id));
                 this.linkModal = {
                     open: true,
@@ -659,6 +643,7 @@
                     : [...this.linkModal.selectedIds, id];
             },
             async saveLinkEmployees() {
+                if (!this.canUpdate) return;
                 this.linkModal.saving = true;
                 try {
                     const detachedIds = (this.linkModal.initialIds || []).filter(
@@ -685,9 +670,7 @@
                     if (!res.ok) throw new Error(data.message || 'Gagal menyimpan tautan karyawan.');
 
                     this.employees = data.employees || this.employees;
-                    if (data.departments) {
-                        this.departments = data.departments;
-                    }
+                    if (data.departments) this.departments = data.departments;
 
                     const shell = document.body._x_dataStack?.[0];
                     if (shell?.notify) shell.notify('Berhasil', data.message);
@@ -700,6 +683,7 @@
                 }
             },
             openDeptModal(dept = null) {
+                if (dept ? !this.canUpdate : !this.canCreate) return;
                 this.deptModal.isEdit = !!dept;
                 this.deptModal.action = dept ? `${this.urls.deptUpdateBase}/${dept.id}` : this.urls.deptStore;
                 this.deptModal.form = dept
@@ -708,6 +692,7 @@
                 this.deptModal.open = true;
             },
             openLevelModal(lvl = null, presetDeptId = null) {
+                if (lvl ? !this.canUpdate : !this.canCreate) return;
                 this.levelModal.isEdit = !!lvl;
                 this.levelModal.action = lvl ? `${this.urls.levelUpdateBase}/${lvl.id}` : this.urls.levelStore;
                 const fallbackDept = presetDeptId ?? (this.departments[0]?.id ?? '');
