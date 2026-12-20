@@ -42,6 +42,14 @@
             'at' => (string) $l->created_at,
         ])->values(),
     ])->values();
+
+    $canApproveSo = (bool) ($abilities['approve'] ?? false);
+    $canUpdateSo = (bool) ($abilities['update'] ?? false);
+    $canReviseSo = (bool) ($abilities['revision'] ?? false);
+    $hasStockCheckRevRoute = \Illuminate\Support\Facades\Route::has('ppic.stock-check.revision');
+    $stockCheckRevTemplate = $hasStockCheckRevRoute
+        ? route('ppic.stock-check.revision', ['salesOrder' => '__SO__'])
+        : '';
 @endphp
 
 <div
@@ -57,6 +65,7 @@
         urls: {
             store: @js(route('marketing.sales-orders.store')),
             updateBase: @js(url('/marketing/sales-orders')),
+            stockCheckRevTemplate: @js($stockCheckRevTemplate),
         },
     })"
     class="space-y-5"
@@ -72,7 +81,20 @@
     {{-- Filter & CTA --}}
     <form method="GET" class="bg-white rounded-2xl border p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap gap-1.5">
-            @foreach (['ALL' => 'Semua', 'DRAFT' => 'Draft', 'PENDING_APPROVAL' => 'Pending APV', 'APPROVED' => 'Approved', 'REJECTED' => 'Rejected', 'DELIVERED' => 'Delivered'] as $k => $lbl)
+            @foreach ([
+                'ALL' => 'Semua',
+                'DRAFT' => 'Draft',
+                'PENDING_APPROVAL' => 'Pending APV',
+                'PENDING_MKT_APPROVAL' => 'Pending Rev MKT',
+                'REVISION_REQUESTED' => 'Revisi Diminta',
+                'REVISION_REJECTED' => 'Revisi Ditolak',
+                'APPROVED' => 'Approved',
+                'STOCK_CHECK' => 'Stock Check',
+                'RESERVED' => 'Reserved',
+                'REJECTED' => 'Rejected',
+                'CANCELLED' => 'Cancelled',
+                'DELIVERED' => 'Delivered',
+            ] as $k => $lbl)
                 <button type="submit" name="status" value="{{ $k }}" class="px-3 py-1.5 rounded-xl text-xs font-semibold {{ $status === $k ? 'bg-slate-950 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200' }}">{{ $lbl }}</button>
             @endforeach
         </div>
@@ -102,6 +124,7 @@
                 </thead>
                 <tbody class="divide-y divide-slate-100">
                     @forelse ($orders as $o)
+                        @php $soStatus = strtoupper((string) ($o->status ?? '')); @endphp
                         <tr class="hover:bg-indigo-50/40">
                             <td class="px-4 py-3">
                                 <p class="font-mono font-bold text-slate-900">
@@ -117,15 +140,17 @@
                             <td class="px-4 py-3 font-mono">{{ $o->delivery_date?->format('d/m/Y') }}</td>
                             <td class="px-4 py-3 text-right font-mono font-bold text-indigo-700">{{ $o->currency_code }} {{ number_format($o->grand_total, 2) }}</td>
                             <td class="px-4 py-3 text-center">
-                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold {{ match($o->status) {
-                                    'APPROVED' => 'bg-emerald-100 text-emerald-800',
-                                    'PENDING_APPROVAL' => 'bg-amber-100 text-amber-800',
+                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold {{ match($soStatus) {
+                                    'APPROVED', 'RESERVED' => 'bg-emerald-100 text-emerald-800',
+                                    'STOCK_CHECK' => 'bg-indigo-100 text-indigo-800',
+                                    'PENDING_APPROVAL', 'PENDING_MKT_APPROVAL' => 'bg-amber-100 text-amber-800',
+                                    'REVISION_REQUESTED', 'REVISION_REJECTED' => 'bg-orange-100 text-orange-800',
                                     'REJECTED', 'CANCELLED' => 'bg-rose-100 text-rose-800',
                                     default => 'bg-slate-100 text-slate-700',
-                                } }}">{{ $o->status }}</span>
+                                } }}">{{ $soStatus }}</span>
                             </td>
                             <td class="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
-                               <a
+                                <a
                                     href="{{ route('marketing.sales-orders.pdf', $o) }}"
                                     target="_blank"
                                     rel="noopener noreferrer"
@@ -150,39 +175,49 @@
                                     </svg>
                                     <span>Detail</span>
                                 </button>
-                               @if (in_array($o->status, ['DRAFT', 'REJECTED'], true))
-                                @if ($abilities['update'] ?? false)
-                                    <button
-                                        type="button"
-                                        @click="openForm({{ $o->id }})"
-                                        class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-indigo-600 hover:bg-indigo-50 font-semibold transition"
-                                    >
-                                        <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                                            <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
-                                        </svg>
-                                        <span>Edit</span>
-                                    </button>
-                                @endif
 
-                                @if (($abilities['create'] ?? false) || ($abilities['update'] ?? false))
-                                    <form action="{{ route('marketing.sales-orders.submit', $o) }}" method="POST" class="inline">
-                                        @csrf
+                                @if (in_array($soStatus, ['DRAFT', 'REJECTED', 'REVISION_REQUESTED', 'REVISION_REJECTED'], true))
+                                    @if ($canUpdateSo)
                                         <button
-                                            type="submit"
-                                            class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-amber-700 bg-amber-50/80 border border-amber-200/80 hover:bg-amber-100 font-semibold transition"
+                                            type="button"
+                                            @click="openForm({{ $o->id }})"
+                                            class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-indigo-600 hover:bg-indigo-50 font-semibold transition"
                                         >
                                             <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/>
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
                                             </svg>
-                                            <span>Submit</span>
+                                            <span>Edit</span>
                                         </button>
-                                    </form>
-                                @endif
-                            @endif
+                                    @endif
 
-                            @if ($o->status === 'PENDING_APPROVAL')
-                                @if ($abilities['approve'] ?? false)
-                                    <form action="{{ route('marketing.sales-orders.approve', $o) }}" method="POST" class="inline">
+                                    @if (($abilities['create'] ?? false) || $canUpdateSo)
+                                        @php
+                                            $submitAction = in_array($soStatus, ['REVISION_REQUESTED', 'REVISION_REJECTED'], true) && \Illuminate\Support\Facades\Route::has('marketing.sales-orders.revision.submit')
+                                                ? route('marketing.sales-orders.revision.submit', $o)
+                                                : route('marketing.sales-orders.submit', $o);
+                                        @endphp
+                                        <form action="{{ $submitAction }}" method="POST" class="inline">
+                                            @csrf
+                                            <button
+                                                type="submit"
+                                                class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-amber-700 bg-amber-50/80 border border-amber-200/80 hover:bg-amber-100 font-semibold transition"
+                                            >
+                                                <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/>
+                                                </svg>
+                                                <span>{{ in_array($soStatus, ['REVISION_REQUESTED', 'REVISION_REJECTED'], true) ? 'Kirim Revisi' : 'Submit' }}</span>
+                                            </button>
+                                        </form>
+                                    @endif
+                                @endif
+
+                                @if ($canApproveSo && in_array($soStatus, ['PENDING_APPROVAL', 'PENDING_MKT_APPROVAL'], true))
+                                    @php
+                                        $approveAction = $soStatus === 'PENDING_MKT_APPROVAL' && \Illuminate\Support\Facades\Route::has('marketing.sales-orders.revision.approve')
+                                            ? route('marketing.sales-orders.revision.approve', $o)
+                                            : route('marketing.sales-orders.approve', $o);
+                                    @endphp
+                                    <form action="{{ $approveAction }}" method="POST" class="inline">
                                         @csrf
                                         <button
                                             type="submit"
@@ -206,37 +241,36 @@
                                         <span>Reject</span>
                                     </button>
 
+                                    @if ($canReviseSo)
+                                        <button
+                                            type="button"
+                                            @click="openRevise({{ $o->id }})"
+                                            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-semibold transition"
+                                        >
+                                            <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                                            </svg>
+                                            <span>Revisi</span>
+                                        </button>
+                                    @endif
+                                @elseif ($canReviseSo && in_array($soStatus, ['APPROVED', 'STOCK_CHECK', 'RESERVED'], true))
                                     <button
                                         type="button"
                                         @click="openRevise({{ $o->id }})"
-                                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-semibold transition"
+                                        title="{{ $soStatus === 'RESERVED' ? 'Revisi SO akan melepas reservasi stok aktif' : 'Ajukan revisi SO' }}"
+                                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold transition"
                                     >
                                         <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
                                             <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
                                         </svg>
-                                        <span>Revisi</span>
+                                        <span>{{ $soStatus === 'RESERVED' ? 'Revisi & Release' : 'Revisi' }}</span>
                                     </button>
                                 @endif
-                            @endif
 
-                            @if (in_array($o->status, ['APPROVED', 'STOCK_CHECK'], true) && ($abilities['update'] ?? false))
-                                <button
-                                    type="button"
-                                    @click="openRevise({{ $o->id }})"
-                                    class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold transition"
-                                >
-                                    <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-                                    </svg>
-                                    <span>Revisi</span>
-                                </button>
-                            @endif
-
-                            @if (! in_array($o->status, ['DELIVERED', 'CANCELLED'], true) && ($abilities['cancel'] ?? false))
-                                <form action="{{ route('marketing.sales-orders.cancel', $o) }}" method="POST" class="inline" onsubmit="return confirm('Batalkan SO ini?')">
-                                    @csrf
+                               @if (! in_array($soStatus, ['STOCK_CHECK', 'RESERVED', 'DELIVERED', 'CANCELLED'], true) && ($abilities['cancel'] ?? false))
                                     <button
-                                        type="submit"
+                                        type="button"
+                                        @click="openCancel({{ $o->id }})"
                                         class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-rose-600 hover:bg-rose-50 font-semibold transition"
                                     >
                                         <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
@@ -244,9 +278,7 @@
                                         </svg>
                                         <span>Cancel</span>
                                     </button>
-                                </form>
-                            @endif
-
+                                @endif
                             </td>
                         </tr>
                     @empty
@@ -261,8 +293,8 @@
     {{-- Modal Create / Edit SO --}}
     <template x-teleport="body">
         <div x-cloak x-show="formModal.open" class="inv-modal-backdrop flex items-center justify-center p-4 overflow-y-auto">
-            <div @click.outside="closeAllModals()" class="bg-white rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl text-xs my-auto">
-                <div class="px-6 py-4 bg-slate-950 text-white font-bold flex justify-between">
+            <div @click.outside="closeAllModals()" class="bg-white rounded-2xl max-w-4xl w-full overflow-visible shadow-2xl text-xs my-auto">
+                <div class="px-6 py-4 bg-slate-950 text-white font-bold flex justify-between rounded-t-2xl">
                     <span x-text="formModal.isEdit ? `Edit Sales Order · ${form.so_number}` : 'Buat Sales Order Baru'"></span>
                     <button type="button" @click="closeAllModals()">✕</button>
                 </div>
@@ -286,11 +318,52 @@
                             <label class="font-semibold">No. PO Buyer</label>
                             <input type="text" name="buyer_po_no" x-model="form.buyer_po_no" required class="mt-1 w-full rounded-xl border px-3 py-2 uppercase font-mono">
                         </div>
-                        <div class="sm:col-span-2">
+
+                        {{-- Searchable Combo Box: Pelanggan --}}
+                        <div class="sm:col-span-2 relative" @click.outside="customerCombo.open = false">
                             <label class="font-semibold">Pelanggan</label>
-                            <select name="customer_id" x-model="form.customer_id" @change="applyCustomerDefaults()" required class="mt-1 w-full rounded-xl border px-3 py-2 bg-white">
-                                <template x-for="c in customers" :key="c.id"><option :value="c.id" x-text="`${c.code} — ${c.name}`"></option></template>
-                            </select>
+                            <input type="hidden" name="customer_id" :value="form.customer_id" required>
+                            <div class="relative mt-1">
+                                <input
+                                    type="text"
+                                    x-model="customerCombo.query"
+                                    @focus="customerCombo.open = true; filterCustomers()"
+                                    @input="customerCombo.open = true; filterCustomers(); syncCustomerExact()"
+                                    @keydown.down.prevent="moveCustomer(1)"
+                                    @keydown.up.prevent="moveCustomer(-1)"
+                                    @keydown.enter.prevent="commitCustomer()"
+                                    @keydown.escape="customerCombo.open = false"
+                                    placeholder="Ketik kode / nama pelanggan..."
+                                    autocomplete="off"
+                                    class="w-full rounded-xl border px-3 py-2 pr-8 bg-white"
+                                >
+                                <button
+                                    type="button"
+                                    @click="customerCombo.open = !customerCombo.open; if (customerCombo.open) filterCustomers()"
+                                    class="absolute inset-y-0 right-0 px-2.5 text-slate-400 hover:text-slate-700 text-[10px]"
+                                    tabindex="-1"
+                                >▾</button>
+                            </div>
+                            <div
+                                x-cloak
+                                x-show="customerCombo.open"
+                                x-transition.opacity.duration.100ms
+                                class="absolute z-[10010] mt-1 max-h-56 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl divide-y divide-slate-50"
+                            >
+                                <template x-for="(opt, cIdx) in customerCombo.filtered" :key="'cust-' + opt.value + '-' + cIdx">
+                                    <button
+                                        type="button"
+                                        @mousedown.prevent="selectCustomer(opt)"
+                                        @mouseenter="customerCombo.active = cIdx"
+                                        class="w-full text-left px-3 py-2 transition truncate"
+                                        :class="cIdx === customerCombo.active ? 'bg-indigo-600 text-white' : (opt.value === String(form.customer_id) ? 'bg-indigo-50 text-indigo-900 font-semibold' : 'text-slate-700 hover:bg-slate-50')"
+                                        x-text="opt.label"
+                                    ></button>
+                                </template>
+                                <div x-show="customerCombo.filtered.length === 0" class="px-3 py-2.5 text-slate-400 italic">
+                                    Pelanggan tidak ditemukan.
+                                </div>
+                            </div>
                         </div>
                     </div>
 
@@ -309,17 +382,62 @@
 
                     <div class="border rounded-xl p-3 bg-slate-50 space-y-2">
                         <div class="flex justify-between items-center">
-                            <span class="font-bold text-slate-800">Item Produk Jadi</span>
+                            <span class="font-bold text-slate-800">Item Produk Jadi (FG / BOM Aktif)</span>
                             <button type="button" @click="addItem()" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold">+ Baris Item</button>
                         </div>
-                        <template x-for="(row, idx) in form.items" :key="idx">
-                            <div class="grid grid-cols-12 gap-2 items-center">
-                                <select :name="`items[${idx}][item_id]`" x-model="row.item_id" class="col-span-4 rounded-lg border bg-white px-2 py-1.5"><template x-for="it in items" :key="it.id"><option :value="it.id" x-text="`${it.sku} · ${it.name}`"></option></template></select>
+                        <template x-for="(row, idx) in form.items" :key="row._key">
+                            <div class="grid grid-cols-12 gap-2 items-start">
+                                {{-- Searchable Combo Box: Item Produk Jadi --}}
+                                <div class="col-span-4 relative" @click.outside="row.comboOpen = false">
+                                    <input type="hidden" :name="`items[${idx}][item_id]`" :value="row.item_id" required>
+                                    <div class="relative">
+                                        <input
+                                            type="text"
+                                            x-model="row.query"
+                                            @focus="row.comboOpen = true; filterRow(row)"
+                                            @input="row.comboOpen = true; filterRow(row); syncRowExact(row)"
+                                            @keydown.down.prevent="moveRow(row, 1)"
+                                            @keydown.up.prevent="moveRow(row, -1)"
+                                            @keydown.enter.prevent="commitRow(row)"
+                                            @keydown.escape="row.comboOpen = false"
+                                            placeholder="Ketik SKU / nama item FG..."
+                                            autocomplete="off"
+                                            class="w-full rounded-lg border bg-white px-2.5 py-1.5 pr-7"
+                                        >
+                                        <button
+                                            type="button"
+                                            @click="row.comboOpen = !row.comboOpen; if (row.comboOpen) filterRow(row)"
+                                            class="absolute inset-y-0 right-0 px-2 text-slate-400 hover:text-slate-700 text-[10px]"
+                                            tabindex="-1"
+                                        >▾</button>
+                                    </div>
+                                    <div
+                                        x-cloak
+                                        x-show="row.comboOpen"
+                                        x-transition.opacity.duration.100ms
+                                        class="absolute z-[10010] mt-1 max-h-52 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl divide-y divide-slate-50"
+                                    >
+                                        <template x-for="(opt, iIdx) in row.filtered" :key="'itm-' + row._key + '-' + opt.value + '-' + iIdx">
+                                            <button
+                                                type="button"
+                                                @mousedown.prevent="selectRowOption(row, opt)"
+                                                @mouseenter="row.active = iIdx"
+                                                class="w-full text-left px-3 py-1.5 transition truncate"
+                                                :class="iIdx === row.active ? 'bg-indigo-600 text-white' : (opt.value === String(row.item_id) ? 'bg-indigo-50 text-indigo-900 font-semibold' : 'text-slate-700 hover:bg-slate-50')"
+                                                x-text="opt.label"
+                                            ></button>
+                                        </template>
+                                        <div x-show="row.filtered.length === 0" class="px-3 py-2 text-slate-400 italic">
+                                            Item tidak ditemukan.
+                                        </div>
+                                    </div>
+                                </div>
+
                                 <select :name="`items[${idx}][bom_header_id]`" x-model="row.bom_header_id" class="col-span-2 rounded-lg border bg-white px-2 py-1.5"><option value="">BOM Auto</option><template x-for="b in boms" :key="b.id"><option :value="b.id" x-text="b.bom_code"></option></template></select>
                                 <select :name="`items[${idx}][unit_id]`" x-model="row.unit_id" class="col-span-1 rounded-lg border bg-white px-2 py-1.5"><template x-for="u in units" :key="u.id"><option :value="u.id" x-text="u.code"></option></template></select>
                                 <input type="number" step="0.0001" :name="`items[${idx}][qty_order]`" x-model.number="row.qty_order" class="col-span-2 rounded-lg border bg-white px-2 py-1.5 font-mono" placeholder="Qty">
                                 <input type="number" step="0.01" :name="`items[${idx}][unit_price]`" x-model.number="row.unit_price" class="col-span-2 rounded-lg border bg-white px-2 py-1.5 font-mono" placeholder="Harga">
-                                <button type="button" @click="removeItem(idx)" class="col-span-1 text-rose-600 font-bold text-center">✕</button>
+                                <button type="button" @click="removeItem(idx)" class="col-span-1 py-1.5 text-rose-600 font-bold text-center">✕</button>
                             </div>
                         </template>
                     </div>
@@ -400,13 +518,16 @@
         <div x-cloak x-show="reviseModal.open" class="inv-modal-backdrop flex items-center justify-center p-4">
             <div @click.outside="closeAllModals()" class="bg-white rounded-2xl max-w-md w-full overflow-hidden shadow-2xl text-xs">
                 <div class="px-5 py-3.5 bg-amber-950 text-white font-bold flex justify-between">
-                    <span x-text="`Minta Revisi · ${reviseModal.soNumber}`"></span>
+                    <span x-text="`${reviseModal.releasesReservation ? 'Revisi & Release Reservasi' : 'Minta Revisi'} · ${reviseModal.soNumber}`"></span>
                     <button type="button" @click="closeAllModals()">✕</button>
                 </div>
                 <form :action="reviseModal.action" method="POST" class="p-5 space-y-3">
                     @csrf
-                    <p class="text-slate-600">
-                        SO akan dikembalikan ke status <strong>DRAFT</strong> dengan nomor revisi <strong class="text-amber-700">Rev-<span x-text="reviseModal.nextRev"></span></strong> dan notifikasi akan dikirim ke pembuat SO.
+                    <p class="text-slate-600" x-show="!reviseModal.releasesReservation">
+                        SO akan dikembalikan ke alur revisi dengan nomor <strong class="text-amber-700">Rev-<span x-text="reviseModal.nextRev"></span></strong> dan notifikasi akan dikirim ke tim terkait.
+                    </p>
+                    <p class="text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2" x-show="reviseModal.releasesReservation">
+                        SO berstatus <strong>RESERVED</strong>: pengajuan revisi (<strong class="text-amber-700">Rev-<span x-text="reviseModal.nextRev"></span></strong>) akan melepas reservasi stok aktif otomatis.
                     </p>
                     <div>
                         <label class="font-semibold">Alasan / Catatan Revisi</label>
@@ -441,34 +562,130 @@
             </div>
         </div>
     </template>
+
+    {{-- Modal Cancel SO --}}
+    <template x-teleport="body">
+        <div x-cloak x-show="cancelModal.open" class="inv-modal-backdrop flex items-center justify-center p-4">
+            <div @click.outside="closeAllModals()" class="bg-white rounded-2xl max-w-md w-full overflow-hidden shadow-2xl text-xs">
+                <div class="px-5 py-3.5 bg-slate-950 text-white font-bold flex justify-between">
+                    <span x-text="`Batalkan SO · ${cancelModal.soNumber}`"></span>
+                    <button type="button" @click="closeAllModals()">✕</button>
+                </div>
+                <form :action="cancelModal.action" method="POST" class="p-5 space-y-3">
+                    @csrf
+                    <p class="text-slate-600">
+                        Jika SO sudah berada di <strong>STOCK_CHECK</strong> atau <strong>RESERVED</strong>, pembatalan akan melepas reservasi stok terkait dan memberi tahu PPIC.
+                    </p>
+                    <div>
+                        <label class="font-semibold">Alasan Pembatalan</label>
+                        <textarea name="reason" rows="3" required class="mt-1 w-full rounded-xl border px-3 py-2" placeholder="Contoh: PO buyer dibatalkan / perubahan jadwal produksi"></textarea>
+                    </div>
+                    <div class="flex justify-end gap-2">
+                        <button type="button" @click="closeAllModals()" class="px-4 py-2 rounded-xl border">Batal</button>
+                        <button type="submit" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold">Konfirmasi Cancel</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </template>
 </div>
 
 <script>
+let soItemUid = 1;
+
 function salesOrderPage(cfg) {
-    const dCust = cfg.customers?.[0]?.id ?? '';
-    const dItem = cfg.items?.[0]?.id ?? '';
+    const customers = Array.isArray(cfg.customers) ? cfg.customers : [];
+    const items = Array.isArray(cfg.items) ? cfg.items : [];
+    const boms = Array.isArray(cfg.boms) ? cfg.boms : [];
+    const dCust = customers[0]?.id ?? '';
+    const dItem = items[0]?.id ?? '';
     const dUnit = cfg.units?.[0]?.id ?? '';
     const today = new Date().toISOString().slice(0, 10);
 
+    const customerOptions = customers.map((c) => ({
+        value: String(c.id),
+        label: `${c.code} — ${c.name}`,
+    }));
+
+    const itemOptions = items.map((it) => ({
+        value: String(it.id),
+        label: `${it.sku} · ${it.name}`,
+    }));
+
+    const matchQuery = (label, rawQuery) => {
+        const tokens = (rawQuery || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+        if (!tokens.length) return true;
+        const hay = label.toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+    };
+
+    const sortByRelevance = (list, rawQuery) => {
+        const q = (rawQuery || '').toLowerCase().trim();
+        if (!q) return list;
+        return [...list].sort((a, b) => {
+            const aStarts = a.label.toLowerCase().startsWith(q) ? 0 : 1;
+            const bStarts = b.label.toLowerCase().startsWith(q) ? 0 : 1;
+            if (aStarts !== bStarts) return aStarts - bStarts;
+            return a.label.localeCompare(b.label);
+        });
+    };
+
+    const makeItemRow = (row = {}) => {
+        const itemId = String(row.item_id ?? dItem ?? '');
+        const found = itemOptions.find((o) => o.value === itemId);
+        const matchedBom = row.bom_header_id
+            ? String(row.bom_header_id)
+            : String(boms.find((b) => String(b.finished_item_id) === itemId)?.id ?? '');
+
+        return {
+            _key: soItemUid++,
+            item_id: itemId,
+            query: found ? found.label : (row.sku ? `${row.sku} · ${row.name || ''}` : ''),
+            comboOpen: false,
+            filtered: itemOptions.slice(0, 50),
+            active: 0,
+            bom_header_id: matchedBom,
+            unit_id: row.unit_id ?? dUnit,
+            qty_order: Number(row.qty_order ?? 100),
+            unit_price: Number(row.unit_price ?? 0),
+        };
+    };
+
     const emptyForm = () => ({
         so_number: '',
-        buyer_po_no: '', customer_id: dCust, currency_code: 'IDR', exchange_rate: 1,
+        buyer_po_no: '', customer_id: String(dCust), currency_code: 'IDR', exchange_rate: 1,
         order_date: today, delivery_date: today, incoterms: 'LOCO', bc_doc_type: 'NON_BC',
         discount_percent: 0, tax_percent: 11, notes: '',
-        items: [{ item_id: dItem, bom_header_id: '', unit_id: dUnit, qty_order: 100, unit_price: 0 }],
+        items: [makeItemRow({ qty_order: 100, unit_price: 0 })],
     });
 
     return {
-        orders: cfg.orders || [], customers: cfg.customers || [], currencies: cfg.currencies || [],
-        items: cfg.items || [], units: cfg.units || [], boms: cfg.boms || [], abilities: cfg.abilities || {},
+        orders: cfg.orders || [],
+        customers,
+        customerOptions,
+        currencies: cfg.currencies || [],
+        items,
+        itemOptions,
+        units: cfg.units || [],
+        boms,
+        abilities: cfg.abilities || {},
         nextSoNumber: cfg.nextSoNumber || 'SO-AUTO',
-        urls: cfg.urls, form: emptyForm(),
+        urls: cfg.urls,
+        form: emptyForm(),
+        customerCombo: {
+            query: customerOptions[0]?.label || '',
+            open: false,
+            filtered: customerOptions.slice(0, 50),
+            active: 0,
+        },
         formModal: { open: false, isEdit: false, action: '' },
         detailModal: { open: false, data: null },
-        reviseModal: { open: false, action: '', soNumber: '', nextRev: 1 },
+        reviseModal: { open: false, action: '', soNumber: '', nextRev: 1, releasesReservation: false },
         rejectModal: { open: false, action: '' },
+        cancelModal: { open: false, action: '', soNumber: '' },
+
         syncModalLock() {
-            const anyOpen = this.formModal.open || this.detailModal.open || this.reviseModal.open || this.rejectModal.open;
+            const anyOpen = this.formModal.open || this.detailModal.open || this.reviseModal.open || this.rejectModal.open || this.cancelModal.open;
             window.dispatchEvent(new CustomEvent('inv-modal-toggle', { detail: { open: anyOpen } }));
         },
         closeAllModals() {
@@ -476,10 +693,81 @@ function salesOrderPage(cfg) {
             this.detailModal.open = false;
             this.reviseModal.open = false;
             this.rejectModal.open = false;
+            this.cancelModal.open = false;
             this.syncModalLock();
         },
-        addItem() { this.form.items.push({ item_id: dItem, bom_header_id: '', unit_id: dUnit, qty_order: 1, unit_price: 0 }); },
-        removeItem(i) { if (this.form.items.length > 1) this.form.items.splice(i, 1); },
+        addItem() {
+            this.form.items.push(makeItemRow({ qty_order: 1, unit_price: 0 }));
+        },
+        removeItem(i) {
+            if (this.form.items.length > 1) this.form.items.splice(i, 1);
+        },
+
+        filterCustomers() {
+            const q = this.customerCombo.query || '';
+            const matched = this.customerOptions.filter((o) => matchQuery(o.label, q));
+            this.customerCombo.filtered = sortByRelevance(matched, q).slice(0, 50);
+            this.customerCombo.active = 0;
+        },
+        syncCustomerExact() {
+            const q = (this.customerCombo.query || '').toLowerCase().trim();
+            const exact = this.customerOptions.find((o) => o.label.toLowerCase() === q);
+            if (exact) {
+                this.form.customer_id = exact.value;
+                this.applyCustomerDefaults();
+            } else {
+                this.form.customer_id = '';
+            }
+        },
+        selectCustomer(opt) {
+            this.form.customer_id = opt.value;
+            this.customerCombo.query = opt.label;
+            this.customerCombo.open = false;
+            this.applyCustomerDefaults();
+        },
+        moveCustomer(delta) {
+            if (!this.customerCombo.filtered.length) return;
+            this.customerCombo.active = (this.customerCombo.active + delta + this.customerCombo.filtered.length) % this.customerCombo.filtered.length;
+        },
+        commitCustomer() {
+            if (this.customerCombo.open && this.customerCombo.filtered[this.customerCombo.active]) {
+                this.selectCustomer(this.customerCombo.filtered[this.customerCombo.active]);
+            }
+        },
+
+        filterRow(row) {
+            const q = row.query || '';
+            const matched = this.itemOptions.filter((o) => matchQuery(o.label, q));
+            row.filtered = sortByRelevance(matched, q).slice(0, 50);
+            row.active = 0;
+        },
+        syncRowExact(row) {
+            const q = (row.query || '').toLowerCase().trim();
+            const exact = this.itemOptions.find((o) => o.label.toLowerCase() === q);
+            row.item_id = exact ? exact.value : '';
+            if (exact) {
+                const matchedBom = this.boms.find((b) => String(b.finished_item_id) === String(exact.value));
+                row.bom_header_id = matchedBom ? String(matchedBom.id) : '';
+            }
+        },
+        selectRowOption(row, opt) {
+            row.item_id = opt.value;
+            row.query = opt.label;
+            row.comboOpen = false;
+
+            const matchedBom = this.boms.find((b) => String(b.finished_item_id) === String(opt.value));
+            row.bom_header_id = matchedBom ? String(matchedBom.id) : '';
+        },
+        moveRow(row, delta) {
+            if (!row.filtered.length) return;
+            row.active = (row.active + delta + row.filtered.length) % row.filtered.length;
+        },
+        commitRow(row) {
+            if (row.comboOpen && row.filtered[row.active]) {
+                this.selectRowOption(row, row.filtered[row.active]);
+            }
+        },
+
         applyCustomerDefaults() {
             const c = this.customers.find(x => Number(x.id) === Number(this.form.customer_id));
             if (!c) return;
@@ -499,12 +787,19 @@ function salesOrderPage(cfg) {
             if (id) {
                 const o = this.orders.find(x => Number(x.id) === Number(id));
                 if (!o) return;
+                const mappedItems = (o.items && o.items.length)
+                    ? o.items.map((r) => makeItemRow(r))
+                    : [makeItemRow({ qty_order: 100, unit_price: 0 })];
                 this.formModal = { open: true, isEdit: true, action: `${this.urls.updateBase}/${o.id}` };
-                this.form = { ...emptyForm(), ...o, items: o.items.length ? o.items : emptyForm().items };
+                this.form = { ...emptyForm(), ...o, customer_id: String(o.customer_id), items: mappedItems };
+                const cOpt = this.customerOptions.find((x) => x.value === String(o.customer_id));
+                this.customerCombo.query = cOpt ? cOpt.label : (o.customer_name || '');
             } else {
                 this.formModal = { open: true, isEdit: false, action: this.urls.store };
                 this.form = emptyForm();
                 this.applyCustomerDefaults();
+                const cOpt = this.customerOptions.find((x) => x.value === String(this.form.customer_id));
+                this.customerCombo.query = cOpt ? cOpt.label : '';
             }
             this.syncModalLock();
         },
@@ -518,18 +813,42 @@ function salesOrderPage(cfg) {
         openRevise(id) {
             const o = this.orders.find(x => Number(x.id) === Number(id));
             if (!o) return;
+            const status = String(o.status || '').toUpperCase();
+            const isPostApproval = ['APPROVED', 'STOCK_CHECK', 'RESERVED'].includes(status);
+            const action = (isPostApproval && this.urls.stockCheckRevTemplate)
+                ? this.urls.stockCheckRevTemplate.replace('__SO__', String(o.id))
+                : `${this.urls.updateBase}/${o.id}/revise`;
+
             this.closeAllModals();
             this.reviseModal = {
                 open: true,
-                action: `${this.urls.updateBase}/${o.id}/revise`,
+                action,
                 soNumber: o.so_number,
                 nextRev: Number(o.revision_no || 0) + 1,
+                releasesReservation: status === 'RESERVED',
             };
             this.syncModalLock();
         },
         openReject(id) {
+            const o = this.orders.find(x => Number(x.id) === Number(id));
+            const status = String(o?.status || '').toUpperCase();
+            const action = status === 'PENDING_MKT_APPROVAL'
+                ? `${this.urls.updateBase}/${id}/revision/reject`
+                : `${this.urls.updateBase}/${id}/reject`;
+
             this.closeAllModals();
-            this.rejectModal = { open: true, action: `${this.urls.updateBase}/${id}/reject` };
+            this.rejectModal = { open: true, action };
+            this.syncModalLock();
+        },
+        openCancel(id) {
+            const o = this.orders.find(x => Number(x.id) === Number(id));
+            if (!o) return;
+            this.closeAllModals();
+            this.cancelModal = {
+                open: true,
+                action: `${this.urls.updateBase}/${o.id}/cancel`,
+                soNumber: o.so_number,
+            };
             this.syncModalLock();
         },
     };

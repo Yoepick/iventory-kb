@@ -163,7 +163,7 @@
 
     {{-- Unified Hierarchy Cards --}}
     <div class="space-y-3.5">
-        <template x-for="dept in filteredDepartments" :key="dept.id">
+        <template x-for="dept in paginatedDepartments" :key="dept.id">
             <div class="group bg-white rounded-2xl border border-slate-200/90 border-l-4 shadow-sm overflow-hidden transition-colors duration-200 hover:border-indigo-300" :class="dept.is_active ? 'border-l-indigo-600' : 'border-l-slate-300'">
                 <div class="px-5 py-4 bg-gradient-to-r from-slate-50/90 via-white to-indigo-50/40 flex flex-wrap items-center justify-between gap-4">
                     <div class="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
@@ -280,7 +280,72 @@
             </div>
         </template>
     </div>
-  
+
+    {{-- Pagination Bar --}}
+    <div
+        x-show="filteredDepartments.length > 0"
+        class="bg-white rounded-2xl border border-slate-200/90 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs"
+    >
+        <div class="flex flex-wrap items-center gap-3 text-slate-600">
+            <span x-text="`Menampilkan ${pageRangeStart}–${pageRangeEnd} dari ${filteredDepartments.length} departemen`"></span>
+            <label class="inline-flex items-center gap-1.5">
+                <span class="text-slate-500">Per halaman:</span>
+                <select
+                    x-model.number="perPage"
+                    @change="currentPage = 1"
+                    class="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-semibold text-slate-800 focus:outline-none focus:border-indigo-500"
+                >
+                    <option :value="5">5</option>
+                    <option :value="10">10</option>
+                    <option :value="15">15</option>
+                    <option :value="25">25</option>
+                </select>
+            </label>
+        </div>
+
+        <div class="flex items-center gap-1.5">
+            <button
+                type="button"
+                @click="goToPage(1)"
+                :disabled="currentPage <= 1"
+                class="px-2.5 py-1.5 rounded-lg border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition"
+                title="Halaman pertama"
+            >«</button>
+            <button
+                type="button"
+                @click="goToPage(currentPage - 1)"
+                :disabled="currentPage <= 1"
+                class="px-3 py-1.5 rounded-lg border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition"
+            >Prev</button>
+
+            <template x-for="(p, idx) in paginationPages" :key="`pg-${idx}-${p}`">
+                <button
+                    type="button"
+                    :disabled="p === '...'"
+                    @click="p !== '...' && goToPage(p)"
+                    :class="p === currentPage
+                        ? 'bg-slate-950 text-white border-slate-950 shadow-sm'
+                        : (p === '...' ? 'border-transparent text-slate-400 cursor-default' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50')"
+                    class="min-w-[2.1rem] px-2.5 py-1.5 rounded-lg border font-mono font-semibold transition"
+                    x-text="p"
+                ></button>
+            </template>
+
+            <button
+                type="button"
+                @click="goToPage(currentPage + 1)"
+                :disabled="currentPage >= totalPages"
+                class="px-3 py-1.5 rounded-lg border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition"
+            >Next</button>
+            <button
+                type="button"
+                @click="goToPage(totalPages)"
+                :disabled="currentPage >= totalPages"
+                class="px-2.5 py-1.5 rounded-lg border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none transition"
+                title="Halaman terakhir"
+            >»</button>
+        </div>
+    </div>
 
     {{-- Modal Tautkan Karyawan --}}
     @if ($canUpdateDept)
@@ -563,6 +628,8 @@
         return {
             statusFilter: 'ALL',
             search: '',
+            currentPage: 1,
+            perPage: 10,
             expandedDeptIds: expandedIds,
             departments: cfg.departments || [],
             employees: cfg.employees || [],
@@ -600,6 +667,10 @@
                 this.$watch('deptModal.open', syncModal);
                 this.$watch('levelModal.open', syncModal);
                 this.$watch('linkModal.open', syncModal);
+
+                this.$watch('search', () => { this.currentPage = 1; });
+                this.$watch('statusFilter', () => { this.currentPage = 1; });
+                this.$watch('perPage', () => { this.currentPage = 1; });
             },
             persistExpanded() {
                 localStorage.setItem(storageKey, JSON.stringify(this.expandedDeptIds));
@@ -615,11 +686,11 @@
                 this.persistExpanded();
             },
             get allLevelsHidden() {
-                const ids = this.filteredDepartments.map(d => Number(d.id));
+                const ids = this.paginatedDepartments.map(d => Number(d.id));
                 return ids.length === 0 || ids.every(id => this.isDeptCollapsed(id));
             },
             toggleAllLevels() {
-                const ids = this.filteredDepartments.map(d => Number(d.id));
+                const ids = this.paginatedDepartments.map(d => Number(d.id));
                 if (!ids.length) return;
                 this.expandedDeptIds = this.allLevelsHidden
                     ? Array.from(new Set([...this.expandedDeptIds, ...ids]))
@@ -636,6 +707,44 @@
                     if (!q) return true;
                     return [d.code, d.name, d.description].some(v => (v || '').toLowerCase().includes(q))
                         || (d.job_levels || []).some(l => [l.code, l.name].some(v => (v || '').toLowerCase().includes(q)));
+                });
+            },
+            get totalPages() {
+                return Math.max(1, Math.ceil(this.filteredDepartments.length / this.perPage));
+            },
+            get paginatedDepartments() {
+                const total = this.totalPages;
+                if (this.currentPage > total) this.currentPage = total;
+                const start = (this.currentPage - 1) * this.perPage;
+                return this.filteredDepartments.slice(start, start + this.perPage);
+            },
+            get pageRangeStart() {
+                if (!this.filteredDepartments.length) return 0;
+                return (this.currentPage - 1) * this.perPage + 1;
+            },
+            get pageRangeEnd() {
+                return Math.min(this.currentPage * this.perPage, this.filteredDepartments.length);
+            },
+            get paginationPages() {
+                const total = this.totalPages;
+                const cur = this.currentPage;
+                if (total <= 7) {
+                    return Array.from({ length: total }, (_, i) => i + 1);
+                }
+                const pages = [1];
+                const left = Math.max(2, cur - 1);
+                const right = Math.min(total - 1, cur + 1);
+                if (left > 2) pages.push('...');
+                for (let i = left; i <= right; i++) pages.push(i);
+                if (right < total - 1) pages.push('...');
+                pages.push(total);
+                return pages;
+            },
+            goToPage(page) {
+                const target = Math.min(Math.max(1, Number(page) || 1), this.totalPages);
+                this.currentPage = target;
+                this.$nextTick(() => {
+                    document.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' });
                 });
             },
             get filteredLinkEmployees() {

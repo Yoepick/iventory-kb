@@ -3,6 +3,7 @@
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\Inventory\DashboardController;
 use App\Http\Controllers\Marketing\SalesOrderController;
+use App\Http\Controllers\Marketing\SalesOrderRevisionController;
 use App\Http\Controllers\Master\BomController;
 use App\Http\Controllers\Master\CurrencyController;
 use App\Http\Controllers\Master\DepartmentController;
@@ -12,7 +13,10 @@ use App\Http\Controllers\Master\ItemController;
 use App\Http\Controllers\Master\QcParameterController;
 use App\Http\Controllers\Master\RoleAccessController;
 use App\Http\Controllers\Master\UnitController;
+use App\Http\Controllers\Master\WarehouseController;
 use App\Http\Controllers\Master\WorkCenterController;
+use App\Http\Controllers\Ppic\StockCheckController;
+use App\Http\Controllers\Warehouse\WarehouseStockController;
 use Illuminate\Support\Facades\Route;
 
 // Guest / Login
@@ -133,4 +137,30 @@ Route::middleware(['auth', 'no.back.cache'])->group(function () {
     // ... route master lainnya
         Route::resource('warehouses', WarehouseController::class)->except(['create', 'edit', 'show']);
     });
+
+        Route::prefix('warehouse')->name('warehouse.')->group(function () {
+        Route::get('stocks', [WarehouseStockController::class, 'index'])->name('stocks.index');
+        Route::post('stocks/adjust', [WarehouseStockController::class, 'adjust'])->name('stocks.adjust');
+    });
+        Route::prefix('ppic')->name('ppic.')->group(function () {
+            Route::get('stock-check', [StockCheckController::class, 'index'])->name('stock-check.index');
+            Route::post('stock-check/{salesOrder}/handoff', [StockCheckController::class, 'handoff'])->name('stock-check.handoff');
+            Route::post('stock-check/{salesOrder}/reserve', [StockCheckController::class, 'reserve'])->name('stock-check.reserve');
+            Route::post('stock-check/{salesOrder}/notes', [StockCheckController::class, 'updateNotes'])->name('stock-check.notes');
+            Route::post('stock-check/{salesOrder}/revision', [StockCheckController::class, 'revision'])->name('stock-check.revision');
+        });
+
+        Route::prefix('marketing/sales-orders/{salesOrder}/revision')->name('marketing.sales-orders.revision.')
+        ->group(function () {
+            Route::post('submit', [SalesOrderRevisionController::class, 'submit'])->name('submit');
+            Route::post('approve', [SalesOrderRevisionController::class, 'approve'])->name('approve');
+            Route::post('reject', [SalesOrderRevisionController::class, 'reject'])->name('reject');
+        });
+
+        Route::middleware(['auth'])->prefix('ppic/work-orders')->name('ppic.work-orders.')->group(function () {
+            Route::get('/', [\App\Http\Controllers\Ppic\WorkOrderController::class, 'index'])->name('index');
+            Route::post('/schedule', [\App\Http\Controllers\Ppic\WorkOrderController::class, 'schedule'])->name('schedule');
+            Route::post('/{workOrderId}/issue-material', [\App\Http\Controllers\Ppic\WorkOrderController::class, 'issueMaterial'])->name('issue-material');
+            Route::post('/{workOrderId}/wip', [\App\Http\Controllers\Ppic\WorkOrderController::class, 'recordWip'])->name('wip');
+        });
 });

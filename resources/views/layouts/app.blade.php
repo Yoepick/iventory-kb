@@ -20,12 +20,17 @@
                 : '');
         $markAllReadUrl = \Illuminate\Support\Facades\Route::has('alerts.read-all')
             ? route('alerts.read-all', [], false)
-            : '';
+            : (\Illuminate\Support\Facades\Route::has('notifications.read-all')
+                ? route('notifications.read-all', [], false)
+                : '');
         $logoutUrl = \Illuminate\Support\Facades\Route::has('logout')
             ? route('logout')
             : '#';
         $loginUrl = \Illuminate\Support\Facades\Route::has('login')
             ? route('login')
+            : '#';
+        $globalSearchUrl = \Illuminate\Support\Facades\Route::has('marketing.sales-orders.index')
+            ? route('marketing.sales-orders.index')
             : '#';
     @endphp
 
@@ -70,9 +75,9 @@
         unreadUrl: @js($unreadUrl),
         markReadBaseUrl: @js($markReadBaseUrl),
         markAllReadUrl: @js($markAllReadUrl),
-        initialUnread: {{ $unreadNotificationsCount ?? 0 }},
+        initialUnread: {{ (int) ($unreadNotificationsCount ?? 0) }},
         initialItems: @js($headerNotifications ?? []),
-        initialApprovalCount: {{ $pendingApprovalCount ?? (($pendingSoCount ?? 0) + ($pendingPrCount ?? 0)) }},
+        initialApprovalCount: {{ (int) ($pendingApprovalCount ?? (($pendingSoCount ?? 0) + ($pendingPrCount ?? 0))) }},
         flashToast: @js(session('toast')),
         pollIntervalMs: 5000,
     })"
@@ -101,30 +106,34 @@
 
         $hasAuthUser = auth()->check();
         $moduleAliases = [
-            'customer'      => 'customers',
-            'customers'     => 'customer',
-            'supplier'      => 'suppliers',
-            'suppliers'     => 'supplier',
-            'sales_order'   => 'sales_orders',
-            'sales_orders'  => 'sales_order',
-            'currency'      => 'currencies',
-            'currencies'    => 'currency',
-            'department'    => 'departments',
-            'departments'   => 'department',
-            'employee'      => 'employees',
-            'employees'     => 'employee',
-            'role'          => 'roles',
-            'roles'         => 'role',
-            'item'          => 'items',
-            'items'         => 'item',
-            'unit'          => 'units',
-            'units'         => 'unit',
-            'bom'           => 'boms',
-            'boms'          => 'bom',
-            'work_center'   => 'work_centers',
-            'work_centers'  => 'work_center',
-            'qc_parameter'  => 'qc_parameters',
-            'qc_parameters' => 'qc_parameter',
+            'customer'         => 'customers',
+            'customers'        => 'customer',
+            'supplier'         => 'suppliers',
+            'suppliers'        => 'supplier',
+            'sales_order'      => 'sales_orders',
+            'sales_orders'     => 'sales_order',
+            'currency'         => 'currencies',
+            'currencies'       => 'currency',
+            'department'       => 'departments',
+            'departments'      => 'department',
+            'employee'         => 'employees',
+            'employees'        => 'employee',
+            'role'             => 'roles',
+            'roles'            => 'role',
+            'item'             => 'items',
+            'items'            => 'item',
+            'unit'             => 'units',
+            'units'            => 'unit',
+            'bom'              => 'boms',
+            'boms'             => 'bom',
+            'work_center'      => 'work_centers',
+            'work_centers'     => 'work_center',
+            'qc_parameter'     => 'qc_parameters',
+            'qc_parameters'    => 'qc_parameter',
+            'warehouse'        => 'warehouses',
+            'warehouses'       => 'warehouse',
+            'warehouse_stock'  => 'warehouse_stocks',
+            'warehouse_stocks' => 'warehouse_stock',
         ];
 
         $rolePermCodes = collect($authEmployee?->jobLevel?->roles ?? [])
@@ -132,12 +141,16 @@
             ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
             ->filter();
 
-        $canPerm = function (string $code) use ($authEmployee, $moduleAliases, $rolePermCodes): bool {
+        $permCache = [];
+        $canPerm = function (string $code) use ($authEmployee, $moduleAliases, $rolePermCodes, &$permCache): bool {
+            if (array_key_exists($code, $permCache)) {
+                return $permCache[$code];
+            }
             if (! $authEmployee) {
-                return false;
+                return $permCache[$code] = false;
             }
             if (method_exists($authEmployee, 'hasRole') && $authEmployee->hasRole('SUPER_ADMIN')) {
-                return true;
+                return $permCache[$code] = true;
             }
 
             $candidates = [$code];
@@ -166,20 +179,26 @@
             if (method_exists($authEmployee, 'hasPermission')) {
                 foreach ($candidates as $candidate) {
                     if ($authEmployee->hasPermission($candidate)) {
-                        return true;
+                        return $permCache[$code] = true;
                     }
                 }
             }
 
-            return $rolePermCodes->intersect(array_map('strtolower', $candidates))->isNotEmpty();
+            return $permCache[$code] = $rolePermCodes->intersect(array_map('strtolower', $candidates))->isNotEmpty();
         };
 
-        $canMenuDashboard  = $canPerm('menu.dashboard.view') || $canPerm('dashboard.view');
-        $canMenuSo         = $canPerm('menu.sales_order.view') || $canPerm('sales_order.view');
-        $canMenuPr         = $canPerm('menu.pr.view') || $canPerm('pr.view');
-        $canMenuPo         = $canPerm('menu.po.view') || $canPerm('po.view');
-        $canMenuPpic       = $canPerm('menu.ppic.view') || $canPerm('ppic.view');
-        $canMenuQc         = $canPerm('menu.qc.view') || $canPerm('qc.view');
+        $canMenuDashboard      = $canPerm('menu.dashboard.view') || $canPerm('dashboard.view');
+        $canMenuSo             = $canPerm('menu.sales_order.view') || $canPerm('sales_order.view');
+        $canMenuPr             = $canPerm('menu.pr.view') || $canPerm('pr.view');
+        $canMenuPo             = $canPerm('menu.po.view') || $canPerm('po.view');
+        $canMenuPpic           = $canPerm('menu.ppic.view') || $canPerm('ppic.view');
+        $canMenuPpicCheck      = $canMenuPpic || $canPerm('ppic.stock_check.view');
+        $canMenuWorkOrders     = $canMenuPpic
+            || $canPerm('ppic.work_orders.view')
+            || $canPerm('ppic.work_orders.manage')
+            || $canPerm('ppic.stock_check.run');
+        $canMenuQc             = $canPerm('menu.qc.view') || $canPerm('qc.view');
+        $canMenuWarehouseStock = $canPerm('menu.warehouse_stocks.view') || $canPerm('warehouse_stocks.view');
 
         $canMenuDept       = $canPerm('menu.departments.view') || $canPerm('departments.view');
         $canMenuEmp        = $canPerm('menu.employees.view') || $canPerm('employees.view');
@@ -192,6 +211,7 @@
         $canMenuCurrencies = $canPerm('menu.currencies.view') || $canPerm('currencies.view');
         $canMenuQcParams   = $canPerm('menu.qc_parameters.view') || $canPerm('qc_parameters.view');
         $canMenuSuppliers  = $canPerm('menu.suppliers.view') || $canPerm('suppliers.view');
+        $canMenuWarehouses = $canPerm('menu.warehouses.view') || $canPerm('warehouses.view');
 
         $canCustomerMenu = \App\Support\PermissionGate::allows('customer', 'view')
             || \App\Support\PermissionGate::allows('customers', 'view')
@@ -208,17 +228,13 @@
 
         $canShowMasterGroup = $canCustomerMenu
             || $canMenuSuppliers
+            || $canMenuWarehouses
             || $canMenuDept
             || $canMenuEmp
             || $canMenuRoles
             || $canShowItemBomGroup;
 
         $canApproveSoCreate = $canPerm('sales_order.create.approve');
-        $canApproveAny = $canApproveSoCreate
-            || $canPerm('sales_order.approve')
-            || $canPerm('pr.approve')
-            || $canPerm('po.approve')
-            || $canPerm('qc.approve');
 
         $isItemBomProdOpen = request()->is(
             'master/units*',
@@ -229,7 +245,8 @@
             'master/qc-parameters*',
             'master/currencies*',
             'master/customers*',
-            'master/suppliers*'
+            'master/suppliers*',
+            'master/warehouses*'
         );
     @endphp
 
@@ -258,7 +275,7 @@
             <p class="font-semibold" x-text="toast.title"></p>
             <p class="text-slate-300 text-xs mt-0.5" x-text="toast.message"></p>
         </div>
-        <button @click="toast.show = false" class="text-slate-400 hover:text-white text-xs">✕</button>
+        <button type="button" @click="toast.show = false" class="text-slate-400 hover:text-white text-xs">✕</button>
     </div>
 
     <div
@@ -335,7 +352,7 @@
                     >
                         <span class="flex items-center gap-3">
                             <span class="w-5 text-center text-cyan-400 shrink-0">◎</span>
-                            <span x-show="!sidebarCollapsed" class="font-medium truncate">Marketing & SO</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium truncate">Marketing &amp; SO</span>
                         </span>
                         <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
                             @if($pendingSoCount > 0)
@@ -372,23 +389,23 @@
                             </a>
                         @endif
                         @if ($canMenuBoms)
-                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.boms.index') ? route('master.boms.index') : '#' }}" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Master BOM & Spec</a>
+                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.boms.index') ? route('master.boms.index') : '#' }}" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Master BOM &amp; Spec</a>
                         @endif
                     </div>
                 </div>
                 @endif
 
                 {{-- Group 2: PPIC & Pengadaan --}}
-                @if ($canMenuPr || $canMenuPo || $canMenuPpic)
+                @if ($canMenuPr || $canMenuPo || $canMenuPpicCheck)
                 <div x-data="{ open: {{ request()->is('ppic*', 'procurement*') ? 'true' : 'false' }} }">
                     <button
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
-                        title="PPIC & Pengadaan"
+                        title="PPIC &amp; Pengadaan"
                         class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
                     >
                         <span class="flex items-center gap-3">
                             <span class="w-5 text-center text-indigo-400 shrink-0">◫</span>
-                            <span x-show="!sidebarCollapsed" class="font-medium truncate">PPIC & Pengadaan</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium truncate">PPIC &amp; Pengadaan</span>
                         </span>
                         <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
                             @if($pendingPrCount > 0)
@@ -400,22 +417,29 @@
                         </span>
                     </button>
                     <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-8 space-y-1">
-                        @if ($canMenuPpic)
-                            <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Cek Stok & Reservasi</a>
+                        @if ($canMenuPpicCheck)
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('ppic.stock-check.index') ? route('ppic.stock-check.index') : '#' }}"
+                                title="Cek Stok &amp; Reservasi"
+                                class="flex items-center gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('ppic.stock-check.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="text-indigo-400 text-xs">◫</span>
+                                <span class="truncate">Cek Stok &amp; Reservasi</span>
+                            </a>
                         @endif
                         @if ($canMenuPr)
-                            <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Purchase Requisition</a>
+                            <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Purchase Requisition</span>
                         @endif
                         @if ($canMenuPo)
-                            <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Purchase Order & GRN</a>
+                            <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Purchase Order &amp; GRN</span>
                         @endif
                     </div>
                 </div>
                 @endif
 
                 {{-- Group 3: Multi Gudang --}}
-                @if ($canMenuPpic || $canMenuPo)
-                <div x-data="{ open: {{ request()->is('warehouses*', 'transfers*', 'opname*') ? 'true' : 'false' }} }">
+                @if ($canMenuWarehouseStock || $canMenuPpic || $canMenuPo)
+                <div x-data="{ open: {{ request()->is('warehouse*', 'warehouses*', 'transfers*', 'opname*') ? 'true' : 'false' }} }">
                     <button
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
                         title="Multi Gudang"
@@ -435,24 +459,33 @@
                         </span>
                     </button>
                     <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-8 space-y-1">
-                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Stok per Gudang & BC</a>
-                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Transfer Antar Gudang</a>
-                        <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Stock Opname</a>
+                        @if ($canMenuWarehouseStock)
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('warehouse.stocks.index') ? route('warehouse.stocks.index') : '#' }}"
+                                title="Stok per Gudang &amp; BC"
+                                class="flex items-center gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('warehouse.stocks.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="text-cyan-400 text-xs">▣</span>
+                                <span class="truncate">Stok per Gudang &amp; BC</span>
+                            </a>
+                        @endif
+                        <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Transfer Antar Gudang</span>
+                        <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Stock Opname</span>
                     </div>
                 </div>
                 @endif
 
                 {{-- Group 4: Multi Produksi & FG --}}
-                @if ($canMenuPpic || $canMenuQc)
-                <div x-data="{ open: {{ request()->is('production*', 'qc*', 'fg*', 'deliveries*') ? 'true' : 'false' }} }">
+                @if ($canMenuWorkOrders || $canMenuQc)
+                <div x-data="{ open: {{ request()->is('ppic/work-orders*', 'production*', 'qc*', 'fg*', 'deliveries*') ? 'true' : 'false' }} }">
                     <button
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
-                        title="Multi Produksi & FG"
+                        title="Multi Produksi &amp; FG"
                         class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
                     >
                         <span class="flex items-center gap-3">
                             <span class="w-5 text-center text-fuchsia-400 shrink-0">⚙</span>
-                            <span x-show="!sidebarCollapsed" class="font-medium truncate">Multi Produksi & FG</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium truncate">Multi Produksi &amp; FG</span>
                         </span>
                         <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
                             @if($activeWoCount > 0)
@@ -464,15 +497,24 @@
                         </span>
                     </button>
                     <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-8 space-y-1">
-                        @if ($canMenuPpic)
-                            <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Work Order & WIP</a>
+                        @if ($canMenuWorkOrders)
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('ppic.work-orders.index') ? route('ppic.work-orders.index') : '#' }}"
+                                title="Work Order &amp; WIP"
+                                class="flex items-center gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('ppic.work-orders.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="text-fuchsia-400 text-xs">⚙</span>
+                                <span class="truncate">Work Order &amp; WIP</span>
+                            </a>
+                        @else
+                            <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Work Order &amp; WIP</span>
                         @endif
                         @if ($canMenuQc)
-                            <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">QC & Reject/Scrap</a>
+                            <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">QC &amp; Reject/Scrap</span>
                         @endif
                         @if ($canMenuPpic)
-                            <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">FG Putaway & Picking</a>
-                            <a href="#" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Delivery & BC Keluar</a>
+                            <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">FG Putaway &amp; Picking</span>
+                            <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Delivery &amp; BC Keluar</span>
                         @endif
                     </div>
                 </div>
@@ -520,14 +562,28 @@
                             </a>
                         @endif
 
+                        @if ($canMenuWarehouses)
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('master.warehouses.index') ? route('master.warehouses.index') : '#' }}"
+                                title="Master Gudang"
+                                class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->routeIs('master.warehouses.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <svg class="w-4 h-4 mt-0.5 shrink-0 {{ request()->routeIs('master.warehouses.*') ? 'text-indigo-400' : 'text-amber-300' }}" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6"/>
+                                </svg>
+                                <span class="leading-snug truncate">Master Gudang</span>
+                            </a>
+                        @endif
+
                         @if ($canMenuDept)
                         <a href="{{ \Illuminate\Support\Facades\Route::has('master.departments.index') ? route('master.departments.index') : '#' }}" class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/departments*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                             <svg class="w-4 h-4 mt-0.5 shrink-0 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/>
                             </svg>
-                            <span class="leading-snug">Departemen & Level Jabatan</span>
+                            <span class="leading-snug">Departemen &amp; Level Jabatan</span>
                         </a>
                         @endif
+
                         @if ($canMenuEmp)
                         <a href="{{ \Illuminate\Support\Facades\Route::has('master.employees.index') ? route('master.employees.index') : '#' }}" class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/employees*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                             <svg class="w-4 h-4 mt-0.5 shrink-0 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -548,7 +604,7 @@
                         {{-- Sub-grup: Item, BOM & Produksi --}}
                         @if ($canShowItemBomGroup)
                         <div class="pt-1.5 mt-1.5 border-t border-slate-800/70 space-y-0.5">
-                            <p class="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">Item, BOM & Produksi</p>
+                            <p class="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">Item, BOM &amp; Produksi</p>
 
                             @if ($canMenuUnits)
                             <a href="{{ \Illuminate\Support\Facades\Route::has('master.units.index') ? route('master.units.index') : '#' }}" title="Satuan (UOM)" class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/units*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
@@ -619,81 +675,115 @@
                 @endif
 
                 {{-- Sidebar Workflow Notifications Panel --}}
-                <div class="pt-2 border-t border-slate-800/80" x-data="{ notifOpen: true }">
+                <div class="pt-3 mt-2 border-t border-slate-800/80" x-data="{ notifOpen: true }">
                     <button
                         type="button"
                         @click="sidebarCollapsed ? toggleCollapse() : (notifOpen = !notifOpen)"
                         title="Notifikasi Workflow"
-                        class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
+                        class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-200 hover:bg-slate-800/70 transition group"
                     >
                         <span class="flex items-center gap-3 min-w-0">
-                            <span class="relative w-5 flex items-center justify-center text-indigo-400 shrink-0">
-                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="block h-4 w-4 shrink-0" aria-hidden="true">
+                            <span class="relative w-5 flex items-center justify-center shrink-0">
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="block h-4 w-4 shrink-0 transition" :class="unreadCount > 0 ? 'text-indigo-400' : 'text-slate-400 group-hover:text-slate-200'" aria-hidden="true">
                                     <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
                                     <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
                                 </svg>
                                 <span
                                     x-cloak
                                     x-show="sidebarCollapsed && unreadCount > 0"
-                                    class="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-500"
+                                    class="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-slate-950"
                                 ></span>
                             </span>
-                            <span x-show="!sidebarCollapsed" class="font-medium truncate">Notifikasi</span>
+                            <span x-show="!sidebarCollapsed" class="text-xs font-semibold tracking-wide text-slate-200 truncate">Notifikasi</span>
                         </span>
                         <span x-show="!sidebarCollapsed" class="flex items-center gap-1.5">
                             <span
                                 x-cloak
                                 x-show="unreadCount > 0"
                                 x-text="unreadCount > 99 ? '99+' : unreadCount"
-                                class="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-500 text-white"
+                                class="min-w-[20px] text-center px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-500/90 text-white shadow-sm shadow-rose-500/30"
                             ></span>
-                            <svg class="w-4 h-4 transition-transform duration-200" :class="notifOpen && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <svg class="w-3.5 h-3.5 text-slate-500 transition-transform duration-200" :class="notifOpen && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
                             </svg>
                         </span>
                     </button>
 
-                    <div x-show="notifOpen && !sidebarCollapsed" x-collapse class="mt-1.5 px-1 space-y-1.5">
-                        <div class="flex items-center justify-between px-2 text-[10px] text-slate-400">
+                    <div x-show="notifOpen && !sidebarCollapsed" x-collapse class="mt-2 px-1 space-y-2">
+                        <div class="flex items-center justify-between px-2.5 py-1 rounded-lg bg-slate-900/60 border border-slate-800/70 text-[10px]">
                             <button
                                 type="button"
-                                @click="if (unreadUrl) pollNotifications({ force: true });"
-                                class="hover:text-cyan-300 transition inline-flex items-center gap-1"
+                                :disabled="!unreadUrl || isPolling"
+                                @click="pollNotifications({ force: true })"
+                                class="text-slate-400 hover:text-cyan-300 transition inline-flex items-center gap-1.5 disabled:opacity-50"
                             >
-                                <span :class="isPolling && 'animate-spin'">↻</span>
+                                <span class="inline-block text-xs leading-none" :class="isPolling && 'animate-spin'">↻</span>
                                 <span x-text="isPolling ? 'Sync...' : 'Refresh'"></span>
                             </button>
                             <button
                                 type="button"
-                                x-show="unreadCount > 0"
+                                x-show="unreadCount > 0 && markAllReadUrl"
+                                :disabled="markingAllRead"
                                 @click="markAllRead()"
-                                class="text-indigo-400 hover:text-indigo-300 font-semibold transition"
-                            >Tandai dibaca</button>
+                                class="text-indigo-400 hover:text-indigo-300 font-semibold transition disabled:opacity-50"
+                            >
+                                <span x-text="markingAllRead ? 'Proses...' : 'Tandai semua'"></span>
+                            </button>
                         </div>
 
-                        <div class="max-h-52 overflow-y-auto inv-nav-scroll rounded-xl bg-slate-900/80 border border-slate-800/80 divide-y divide-slate-800/70">
+                        <div class="max-h-60 overflow-y-auto inv-nav-scroll rounded-xl bg-slate-900/70 border border-slate-800/80 p-1.5 space-y-1.5">
                             <template x-if="notifications.length === 0">
-                                <p class="px-3 py-3 text-[11px] text-slate-500 text-center">Belum ada notifikasi.</p>
+                                <div class="px-3 py-5 text-center">
+                                    <div class="mx-auto mb-2 h-8 w-8 rounded-full bg-slate-800/80 flex items-center justify-center text-slate-500">
+                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8">
+                                            <path stroke-linecap="round" stroke-linejoin="round" d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+                                            <path stroke-linecap="round" stroke-linejoin="round" d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+                                        </svg>
+                                    </div>
+                                    <p class="text-[11px] font-medium text-slate-400">Semua beres</p>
+                                    <p class="text-[10px] text-slate-600 mt-0.5">Belum ada notifikasi baru.</p>
+                                </div>
                             </template>
-                            <template x-for="item in notifications.slice(0, 6)" :key="'sb-' + item.id">
+
+                            <template x-for="(item, idx) in notifications.slice(0, 6)" :key="itemKey(item, idx, 'sb')">
                                 <button
                                     type="button"
                                     @click="markRead(item)"
-                                    class="w-full text-left px-3 py-2 hover:bg-slate-800/70 transition flex items-start gap-2"
-                                    :class="!item.read_at && 'bg-indigo-500/10'"
+                                    class="w-full text-left px-2.5 py-2 rounded-lg border-l-2 transition flex flex-col gap-1"
+                                    :class="item.read_at
+                                        ? 'bg-slate-900/40 border-slate-700/60 hover:bg-slate-800/60 opacity-65 hover:opacity-100'
+                                        : (item.severity === 'danger'
+                                            ? 'bg-rose-500/[0.08] border-rose-500 hover:bg-rose-500/[0.14]'
+                                            : item.severity === 'warning'
+                                                ? 'bg-amber-500/[0.08] border-amber-400 hover:bg-amber-500/[0.14]'
+                                                : item.severity === 'success'
+                                                    ? 'bg-emerald-500/[0.08] border-emerald-400 hover:bg-emerald-500/[0.14]'
+                                                    : 'bg-indigo-500/[0.10] border-indigo-400 hover:bg-indigo-500/[0.16]')"
                                 >
-                                    <span
-                                        class="mt-1 h-1.5 w-1.5 rounded-full shrink-0"
-                                        :class="item.read_at ? 'bg-slate-600' : (
-                                            item.severity === 'danger' ? 'bg-rose-500' :
-                                            item.severity === 'warning' ? 'bg-amber-400' :
-                                            item.severity === 'success' ? 'bg-emerald-400' : 'bg-indigo-400'
-                                        )"
-                                    ></span>
-                                    <div class="min-w-0 flex-1">
-                                        <p class="text-[11px] font-semibold text-slate-200 truncate" x-text="item.title"></p>
-                                        <p class="text-[10px] text-slate-400 line-clamp-2 mt-0.5" x-text="item.message"></p>
+                                    <div class="flex items-center justify-between gap-2">
+                                        <div class="flex items-center gap-1.5 min-w-0">
+                                            <span
+                                                x-show="!item.read_at"
+                                                class="h-1.5 w-1.5 rounded-full shrink-0 animate-pulse"
+                                                :class="item.severity === 'danger' ? 'bg-rose-400'
+                                                    : item.severity === 'warning' ? 'bg-amber-400'
+                                                    : item.severity === 'success' ? 'bg-emerald-400'
+                                                    : 'bg-indigo-400'"
+                                            ></span>
+                                            <span
+                                                x-show="item.module"
+                                                class="px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-300 text-[9px] font-mono uppercase tracking-wide truncate"
+                                                x-text="item.module"
+                                            ></span>
+                                        </div>
+                                        <span
+                                            class="text-[9px] text-slate-500 font-mono shrink-0"
+                                            x-text="item.created_at ? String(item.created_at).slice(11, 16) : ''"
+                                        ></span>
                                     </div>
+
+                                    <p class="text-[11px] font-semibold text-slate-100 leading-snug line-clamp-1" x-text="item.title"></p>
+                                    <p class="text-[10px] text-slate-400 leading-relaxed line-clamp-2" x-text="item.message"></p>
                                 </button>
                             </template>
                         </div>
@@ -774,10 +864,17 @@
                 </div>
 
                 <div class="flex items-center gap-2 sm:gap-3">
-                    <div class="hidden md:flex items-center bg-slate-100 rounded-xl px-3 py-1.5 border border-slate-200/70 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 transition">
+                    <form method="GET" action="{{ $globalSearchUrl }}" class="hidden md:flex items-center bg-slate-100 rounded-xl px-3 py-1.5 border border-slate-200/70 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 transition">
                         <span class="text-slate-400 text-xs mr-2">⌕</span>
-                        <input type="text" placeholder="Cari SO, WO, SKU, No. BC..." class="bg-transparent text-xs text-slate-700 placeholder-slate-400 focus:outline-none w-48">
-                    </div>
+                        <input
+                            type="text"
+                            name="q"
+                            value="{{ request('q', '') }}"
+                            autocomplete="off"
+                            placeholder="Cari SO, WO, SKU, No. BC..."
+                            class="bg-transparent text-xs text-slate-700 placeholder-slate-400 focus:outline-none w-48"
+                        >
+                    </form>
 
                     <div class="relative shrink-0" x-data="{ open: false }" @click.outside="open = false">
                         <button
@@ -817,16 +914,17 @@
                                 </div>
                                 <button
                                     type="button"
-                                    x-show="unreadCount > 0"
+                                    x-show="unreadCount > 0 && markAllReadUrl"
+                                    :disabled="markingAllRead"
                                     @click="markAllRead()"
-                                    class="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800"
+                                    class="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
                                 >Tandai dibaca</button>
                             </div>
                             <div class="max-h-80 overflow-y-auto divide-y divide-slate-100">
                                 <template x-if="notifications.length === 0">
                                     <p class="p-5 text-xs text-slate-400 text-center">Belum ada notifikasi untuk akun Anda.</p>
                                 </template>
-                                <template x-for="item in notifications" :key="item.id">
+                                <template x-for="(item, idx) in notifications" :key="itemKey(item, idx, 'hd')">
                                     <button
                                         type="button"
                                         @click="markRead(item)"
@@ -892,19 +990,39 @@
                 navCanScrollUp: false,
                 navCanScrollDown: false,
                 unreadUrl: config.unreadUrl || '',
-                markReadBaseUrl: config.markReadBaseUrl || '',
+                markReadBaseUrl: (config.markReadBaseUrl || '').replace(/\/+$/, ''),
                 markAllReadUrl: config.markAllReadUrl || '',
-                unreadCount: config.initialUnread || 0,
-                approvalCount: config.initialApprovalCount || 0,
-                notifications: config.initialItems || [],
+                unreadCount: Number(config.initialUnread || 0),
+                approvalCount: Number(config.initialApprovalCount || 0),
+                notifications: Array.isArray(config.initialItems) ? config.initialItems : [],
                 toast: { show: false, title: '', message: '', severity: 'info' },
                 pollIntervalMs: config.pollIntervalMs || 5000,
                 pollTimer: null,
                 isPolling: false,
+                markingAllRead: false,
                 _inFlight: false,
+                _pollAbort: null,
                 _toastTimer: null,
                 _seenToastIds: new Set(),
+                _initialHydrated: false,
                 _broadcastChannel: null,
+
+                itemKey(item, idx, prefix) {
+                    const id = item?.id ?? item?.uuid ?? idx;
+                    return `${prefix}-${id}-${idx}`;
+                },
+
+                isSafeUrl(url) {
+                    if (!url || typeof url !== 'string') return false;
+                    const trimmed = url.trim();
+                    if (trimmed.startsWith('/')) return true;
+                    try {
+                        const parsed = new URL(trimmed, window.location.origin);
+                        return parsed.origin === window.location.origin;
+                    } catch (_) {
+                        return false;
+                    }
+                },
 
                 init() {
                     if (config.flashToast?.title) {
@@ -971,6 +1089,10 @@
                         clearInterval(this.pollTimer);
                         this.pollTimer = null;
                     }
+                    if (this._pollAbort) {
+                        this._pollAbort.abort();
+                        this._pollAbort = null;
+                    }
                 },
                 updateNavScrollState() {
                     const nav = this.$refs.sidebarNav;
@@ -1000,6 +1122,7 @@
 
                     this._inFlight = true;
                     this.isPolling = true;
+                    this._pollAbort = new AbortController();
 
                     try {
                         const sep = this.unreadUrl.includes('?') ? '&' : '?';
@@ -1011,18 +1134,23 @@
                             },
                             credentials: 'same-origin',
                             cache: 'no-store',
+                            signal: this._pollAbort.signal,
                         });
                         if (!res.ok) return;
 
                         const data = await res.json();
-                        const prevUnread = this.unreadCount;
-                        const items = data.items ?? data.notifications ?? data.data ?? [];
+                        const rawItems = data.items ?? data.notifications ?? data.data ?? [];
+                        const items = Array.isArray(rawItems) ? rawItems : [];
 
-                        this.unreadCount = Number(data.unread_count ?? data.unreadCount ?? data.count ?? 0);
+                        const computedUnread = data.unread_count ?? data.unreadCount ?? data.count;
+                        this.unreadCount = computedUnread !== undefined
+                            ? Number(computedUnread)
+                            : items.filter((n) => !n.read_at).length;
+
                         if (data.pending_approval_count !== undefined) {
                             this.approvalCount = Number(data.pending_approval_count);
                         }
-                        this.notifications = Array.isArray(items) ? items : [];
+                        this.notifications = items;
 
                         const toasts = Array.isArray(data.toasts) ? data.toasts : [];
                         const unseenToast = toasts.find((t) => {
@@ -1034,35 +1162,41 @@
 
                         if (unseenToast) {
                             this.notify(unseenToast.title, unseenToast.message || '', unseenToast.severity || 'info');
-                        } else if (this.unreadCount > prevUnread && prevUnread >= 0 && !force) {
-                            const newest = this.notifications.find((n) => !n.read_at);
-                            if (newest) {
-                                const key = newest.id ?? `${newest.title}|${newest.message}`;
-                                if (!this._seenToastIds.has(key)) {
-                                    this._seenToastIds.add(key);
-                                    this.notify(newest.title, newest.message || '', newest.severity || 'info');
-                                }
-                            }
+                        }
+
+                        if (!this._initialHydrated) {
+                            this.notifications.forEach((n) => {
+                                const key = n.id ?? `${n.title}|${n.message}`;
+                                this._seenToastIds.add(key);
+                            });
+                            this._initialHydrated = true;
                         }
                     } catch (_) {
                     } finally {
                         this._inFlight = false;
+                        this._pollAbort = null;
                         this.isPolling = false;
                     }
                 },
                 async markRead(item) {
-                    const targetUrl = item.action_url || item.url || '';
-                    if (!item.read_at) {
+                    const targetUrl = item?.action_url || item?.url || '';
+                    const wasUnread = !item?.read_at;
+                    const prevUnread = this.unreadCount;
+                    const prevReadAt = item?.read_at ?? null;
+
+                    if (wasUnread && item) {
                         item.read_at = new Date().toISOString();
                         this.unreadCount = Math.max(0, this.unreadCount - 1);
                     }
-                    if (!this.markReadBaseUrl) {
-                        if (targetUrl) window.location.href = targetUrl;
+
+                    if (!this.markReadBaseUrl || !item?.id) {
+                        if (this.isSafeUrl(targetUrl)) window.location.href = targetUrl;
                         return;
                     }
-                    const token = document.querySelector('meta[name="csrf-token"]')?.content;
+
+                    const token = document.querySelector('meta[name="csrf-token"]')?.content || '';
                     try {
-                        await fetch(`${this.markReadBaseUrl}/${item.id}/read`, {
+                        const res = await fetch(`${this.markReadBaseUrl}/${encodeURIComponent(item.id)}/read`, {
                             method: 'POST',
                             headers: {
                                 'X-CSRF-TOKEN': token,
@@ -1071,13 +1205,32 @@
                             },
                             credentials: 'same-origin',
                         });
-                        this._broadcastChannel?.postMessage({ type: 'refresh' });
-                    } catch (_) {}
-                    if (targetUrl) window.location.href = targetUrl;
+                        if (res.ok) {
+                            const data = await res.json().catch(() => null);
+                            if (data && typeof data.unread_count === 'number') {
+                                this.unreadCount = data.unread_count;
+                            }
+                            this._broadcastChannel?.postMessage({ type: 'refresh' });
+                        } else if (wasUnread) {
+                            item.read_at = prevReadAt;
+                            this.unreadCount = prevUnread;
+                        }
+                    } catch (_) {
+                        if (wasUnread) {
+                            item.read_at = prevReadAt;
+                            this.unreadCount = prevUnread;
+                        }
+                    }
+
+                    if (this.isSafeUrl(targetUrl)) {
+                        window.location.href = targetUrl;
+                    }
                 },
                 async markAllRead() {
-                    if (!this.markAllReadUrl) return;
-                    const token = document.querySelector('meta[name="csrf-token"]')?.content;
+                    if (!this.markAllReadUrl || this.markingAllRead) return;
+                    this.markingAllRead = true;
+
+                    const token = document.querySelector('meta[name="csrf-token"]')?.content || '';
                     try {
                         const res = await fetch(this.markAllReadUrl, {
                             method: 'POST',
@@ -1094,7 +1247,10 @@
                             this.unreadCount = 0;
                             this._broadcastChannel?.postMessage({ type: 'refresh' });
                         }
-                    } catch (_) {}
+                    } catch (_) {
+                    } finally {
+                        this.markingAllRead = false;
+                    }
                 },
             };
         }

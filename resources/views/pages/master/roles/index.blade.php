@@ -142,11 +142,11 @@
                         @if ($canUpdateRole)
                             <button type="button" @click="openPermModal(role)" class="px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold transition inline-flex items-center gap-1.5">
                                 <span>Hak Akses</span>
-                                <span class="px-1.5 rounded-full bg-indigo-700 text-white text-[10px] font-mono tabular-nums" x-text="(role.permissions || []).length"></span>
+                                <span class="px-1.5 rounded-full bg-indigo-700 text-white text-[10px] font-mono tabular-nums" x-text="uniqueIds((role.permissions || []).map(p => p.id)).length"></span>
                             </button>
                             <button type="button" @click="openLevelLinkModal(role)" class="px-3 py-1.5 rounded-xl border border-cyan-200 bg-cyan-50 hover:bg-cyan-100 text-cyan-800 font-semibold transition inline-flex items-center gap-1.5">
                                 <span>Departemen / Level</span>
-                                <span class="px-1.5 rounded-full bg-cyan-700 text-white text-[10px] font-mono tabular-nums" x-text="(role.job_levels || []).length"></span>
+                                <span class="px-1.5 rounded-full bg-cyan-700 text-white text-[10px] font-mono tabular-nums" x-text="uniqueIds((role.job_levels || []).map(l => l.id)).length"></span>
                             </button>
                             <button type="button" @click="openRoleModal(role)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold">Edit</button>
                         @endif
@@ -167,7 +167,7 @@
                             <template x-if="!(role.permissions && role.permissions.length)">
                                 <span class="text-slate-400 italic">Belum ada permission dipilih.</span>
                             </template>
-                            <template x-for="p in (role.permissions || [])" :key="p.id">
+                            <template x-for="p in uniqueById(role.permissions || [])" :key="p.id">
                                 <span class="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200/70 font-mono text-[10px]" x-text="p.code"></span>
                             </template>
                         </div>
@@ -178,7 +178,7 @@
                             <template x-if="!(role.job_levels && role.job_levels.length)">
                                 <span class="text-slate-400 italic">Belum ditautkan ke departemen/level.</span>
                             </template>
-                            <template x-for="lvl in (role.job_levels || [])" :key="lvl.id">
+                            <template x-for="lvl in uniqueById(role.job_levels || [])" :key="lvl.id">
                                 <span class="px-2 py-0.5 rounded-md bg-cyan-50 text-cyan-900 border border-cyan-200/80 font-mono text-[10px]" x-text="`${lvl.department?.code || '-'} / ${lvl.code} (${lvl.employees_count ?? 0} emp)`"></span>
                             </template>
                         </div>
@@ -186,9 +186,8 @@
                 </div>
             </div>
         </template>
-        
     </div>
-    
+
     {{-- Modal Tambah/Edit Role --}}
     @if ($canCreateRole || $canUpdateRole)
     <template x-teleport="body">
@@ -232,7 +231,6 @@
     <template x-teleport="body">
         <div x-cloak x-show="permModal.open" @keydown.escape.window="permModal.open = false" class="inv-modal-backdrop flex items-center justify-center p-4 overflow-y-auto overscroll-contain">
             <div @click.outside="permModal.open = false" class="bg-white rounded-2xl max-w-5xl w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
-                {{-- Header --}}
                 <div class="px-6 py-4 bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 text-white flex items-center justify-between shrink-0">
                     <div class="flex items-center gap-3">
                         <span class="px-2.5 py-1 rounded-lg font-mono text-xs font-bold bg-indigo-500/20 text-cyan-300 border border-indigo-400/30" x-text="permModal.roleCode"></span>
@@ -244,7 +242,6 @@
                     <button type="button" @click="permModal.open = false" class="h-8 w-8 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition text-xs">✕</button>
                 </div>
 
-                {{-- Toolbar: Tab + Search + Presets --}}
                 <div class="px-5 py-3 border-b border-slate-200/80 bg-slate-50 shrink-0 space-y-2.5 text-xs">
                     <div class="flex flex-wrap items-center justify-between gap-2.5">
                         <div class="inline-flex p-1 rounded-xl bg-slate-200/70">
@@ -328,7 +325,7 @@
                                                         <input
                                                             type="checkbox"
                                                             :checked="permModal.selectedIds.includes(Number(ex.id))"
-                                                            @change="togglePerm(ex.id)"
+                                                            @change="togglePerm(ex.id, row)"
                                                             class="rounded border-slate-300 text-indigo-600"
                                                         >
                                                         <span class="font-mono" x-text="ex.code"></span>
@@ -364,8 +361,8 @@
                                     </template>
 
                                     <td class="px-4 py-2.5 text-right align-middle whitespace-nowrap text-[11px]">
-                                        <button type="button" @click="setModulePerms(row.items, true)" class="px-2 py-1 rounded-md text-indigo-700 hover:bg-indigo-50 font-semibold transition">Pilih</button>
-                                        <button type="button" @click="setModulePerms(row.items, false)" class="px-2 py-1 rounded-md text-slate-500 hover:bg-slate-100 transition">Kosong</button>
+                                        <button type="button" @click="setModulePerms(row, true)" class="px-2 py-1 rounded-md text-indigo-700 hover:bg-indigo-50 font-semibold transition">Pilih</button>
+                                        <button type="button" @click="setModulePerms(row, false)" class="px-2 py-1 rounded-md text-slate-500 hover:bg-slate-100 transition">Kosong</button>
                                     </td>
                                 </tr>
                             </template>
@@ -378,8 +375,8 @@
                     <div class="flex items-center justify-between mb-3 text-xs">
                         <p class="text-slate-500">Kontrol visibilitas menu pada sidebar navigasi.</p>
                         <div class="flex items-center gap-2 text-[11px]">
-                            <button type="button" @click="setModulePerms(filteredMenuPermissions, true)" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-semibold hover:bg-indigo-100">Pilih Semua</button>
-                            <button type="button" @click="setModulePerms(filteredMenuPermissions, false)" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200">Kosongkan</button>
+                            <button type="button" @click="setListPerms(filteredMenuPermissions, true)" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-semibold hover:bg-indigo-100">Pilih Semua</button>
+                            <button type="button" @click="setListPerms(filteredMenuPermissions, false)" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200">Kosongkan</button>
                         </div>
                     </div>
                     <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
@@ -403,7 +400,6 @@
                     </div>
                 </div>
 
-                {{-- Footer --}}
                 <div class="px-5 py-3.5 border-t border-slate-200/80 bg-white flex items-center justify-between text-xs shrink-0">
                     <div class="flex items-center gap-2">
                         <span class="h-2 w-2 rounded-full bg-indigo-600"></span>
@@ -425,7 +421,7 @@
                 <div class="px-6 py-4 bg-slate-950 text-white flex items-center justify-between shrink-0">
                     <div>
                         <h3 class="text-sm font-bold" x-text="`Tautkan ke Departemen & Level · ${levelLinkModal.roleCode}`"></h3>
-                        <p class="text-[11px] text-slate-400">Karyawan pada level yang dicentang otomatis mewarisi hak akses role ini.</p>
+                        <p class="text-[11px] text-slate-400">Eksklusif: 1 level jabatan hanya boleh ditautkan ke 1 role.</p>
                     </div>
                     <button type="button" @click="levelLinkModal.open = false" class="text-slate-400 hover:text-white text-xs">✕</button>
                 </div>
@@ -437,14 +433,30 @@
                         <div class="px-5 py-3">
                             <p class="text-xs font-bold text-slate-900 mb-2" x-text="`${dept.code} — ${dept.name}`"></p>
                             <div class="space-y-1.5 pl-2">
-                                <template x-for="lvl in (dept.job_levels || [])" :key="lvl.id">
-                                    <label class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200/80 hover:bg-cyan-50/50 cursor-pointer text-xs">
+                                <template x-for="lvl in uniqueById(dept.job_levels || [])" :key="lvl.id">
+                                    <label
+                                        class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs"
+                                        :class="levelOwnerRole(lvl.id)
+                                            ? 'border-amber-200 bg-amber-50/70 opacity-75 cursor-not-allowed'
+                                            : 'border-slate-200/80 hover:bg-cyan-50/50 cursor-pointer'"
+                                    >
                                         <div class="flex items-center gap-2.5">
-                                            <input type="checkbox" :checked="levelLinkModal.selectedIds.includes(Number(lvl.id))" @change="toggleLevel(lvl.id)" class="rounded border-slate-300 text-cyan-600">
+                                            <input
+                                                type="checkbox"
+                                                :disabled="Boolean(levelOwnerRole(lvl.id))"
+                                                :checked="levelLinkModal.selectedIds.includes(Number(lvl.id))"
+                                                @change="toggleLevel(lvl.id)"
+                                                class="rounded border-slate-300 text-cyan-600 disabled:opacity-50"
+                                            >
                                             <span class="font-mono font-bold text-slate-800" x-text="`T${lvl.tier_rank} · ${lvl.code}`"></span>
                                             <span class="text-slate-700" x-text="lvl.name"></span>
                                         </div>
-                                        <span class="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-mono" x-text="`${lvl.employees_count ?? 0} karyawan`"></span>
+                                        <div class="flex items-center gap-1.5">
+                                            <template x-if="levelOwnerRole(lvl.id)">
+                                                <span class="text-[10px] px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 font-mono" x-text="`Dipakai ${levelOwnerRole(lvl.id).code}`"></span>
+                                            </template>
+                                            <span class="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-mono" x-text="`${lvl.employees_count ?? 0} karyawan`"></span>
+                                        </div>
                                     </label>
                                 </template>
                             </div>
@@ -503,17 +515,30 @@
             master: 'Master Data',
         };
 
+        const uniqueIds = (arr) => Array.from(new Set((arr || []).map(v => Number(v)).filter(v => Number.isFinite(v) && v > 0)));
+        const uniqueById = (arr) => {
+            const seen = new Set();
+            return (arr || []).filter(item => {
+                const id = Number(item?.id);
+                if (!id || seen.has(id)) return false;
+                seen.add(id);
+                return true;
+            });
+        };
+
         return {
             search: '',
             roles: cfg.roles || [],
-            permissions: cfg.permissions || [],
-            departments: cfg.departments || [],
+            permissions: uniqueById(cfg.permissions || []),
+            departments: uniqueById(cfg.departments || []),
             linkedLevelsCount: cfg.linkedLevelsCount || 0,
             csrfToken: cfg.csrfToken,
             canCreate: Boolean(cfg.canCreate),
             canUpdate: Boolean(cfg.canUpdate),
             canDelete: Boolean(cfg.canDelete),
             urls: cfg.urls,
+            uniqueIds,
+            uniqueById,
             roleModal: { open: false, isEdit: false, action: '', form: { code: '', name: '', description: '', is_active: true } },
             permModal: {
                 open: false,
@@ -545,7 +570,7 @@
                 if (!q) return this.roles;
                 return this.roles.filter(r =>
                     [r.code, r.name, r.description].some(v => (v || '').toLowerCase().includes(q))
-                    || (r.permissions || []).some(p => p.code.toLowerCase().includes(q))
+                    || (r.permissions || []).some(p => (p.code || '').toLowerCase().includes(q))
                     || (r.job_levels || []).some(l => [l.code, l.name, l.department?.code].some(v => (v || '').toLowerCase().includes(q)))
                 );
             },
@@ -580,10 +605,12 @@
                 return this.menuPermissions.filter(p => [p.module, p.code, p.name].some(v => (v || '').toLowerCase().includes(q)));
             },
             get menuSelectedCount() {
-                return this.menuPermissions.filter(p => this.permModal.selectedIds.includes(Number(p.id))).length;
+                const selected = new Set(this.permModal.selectedIds);
+                return this.menuPermissions.filter(p => selected.has(Number(p.id))).length;
             },
             get moduleSelectedTotal() {
-                return this.permissions.filter(p => !this.isMenuPermission(p) && this.permModal.selectedIds.includes(Number(p.id))).length;
+                const selected = new Set(this.permModal.selectedIds);
+                return this.permissions.filter(p => !this.isMenuPermission(p) && selected.has(Number(p.id))).length;
             },
             detectAction(p) {
                 const raw = (p.action || '').trim().toUpperCase();
@@ -598,8 +625,7 @@
                 if (code.includes('create') || code.includes('store')) return 'CREATE';
                 return 'VIEW';
             },
-            get matrixRows() {
-                const q = this.permModal.query.trim().toLowerCase();
+            get allMatrixRows() {
                 const groups = new Map();
 
                 for (const p of this.permissions) {
@@ -610,58 +636,133 @@
                 }
 
                 const rows = [];
-                for (const [module, items] of groups.entries()) {
+                for (const [module, rawItems] of groups.entries()) {
+                    const items = uniqueById(rawItems);
                     const label = moduleLabels[module] ? `${moduleLabels[module]} (${module})` : module;
-                    const matches = !q
-                        || module.includes(q)
-                        || label.toLowerCase().includes(q)
-                        || items.some(p => [p.code, p.name, p.action].some(v => (v || '').toLowerCase().includes(q)));
-                    if (!matches) continue;
-
                     const slots = { ALL: null, VIEW: null, CREATE: null, UPDATE: null, DELETE: null, APPROVE: null };
+                    const slotIds = new Set();
                     const extra = [];
 
                     for (const p of items) {
                         const act = this.detectAction(p);
                         const code = (p.code || '').toLowerCase();
                         if (act === 'ALL' || code.endsWith('.all')) {
-                            slots.ALL = slots.ALL || p;
-                        } else if (slots[act] === null && Object.prototype.hasOwnProperty.call(slots, act)) {
+                            if (!slots.ALL) {
+                                slots.ALL = p;
+                                slotIds.add(Number(p.id));
+                            }
+                        } else if (Object.prototype.hasOwnProperty.call(slots, act) && slots[act] === null) {
                             slots[act] = p;
-                        } else {
+                            slotIds.add(Number(p.id));
+                        }
+                    }
+
+                    for (const p of items) {
+                        if (!slotIds.has(Number(p.id))) {
                             extra.push(p);
                         }
                     }
 
-                    const selectedCount = items.filter(p => this.permModal.selectedIds.includes(Number(p.id))).length;
+                    const selected = new Set(this.permModal.selectedIds);
+                    const selectedCount = items.filter(p => selected.has(Number(p.id))).length;
                     rows.push({ module, label, items, slots, extra, selectedCount, totalCount: items.length });
                 }
 
                 return rows.sort((a, b) => a.module.localeCompare(b.module));
             },
-            setModulePerms(items, checked) {
-                const ids = items.map(p => Number(p.id));
-                if (checked) {
-                    this.permModal.selectedIds = Array.from(new Set([...this.permModal.selectedIds, ...ids]));
-                } else {
-                    this.permModal.selectedIds = this.permModal.selectedIds.filter(id => !ids.includes(id));
+            get matrixRows() {
+                const q = this.permModal.query.trim().toLowerCase();
+                if (!q) return this.allMatrixRows;
+                return this.allMatrixRows.filter(row =>
+                    row.module.includes(q)
+                    || row.label.toLowerCase().includes(q)
+                    || row.items.some(p => [p.code, p.name, p.action].some(v => (v || '').toLowerCase().includes(q)))
+                );
+            },
+            normalizePermissionIds(ids, { changedId = null, row = null, isAllSlot = false } = {}) {
+                const next = new Set(uniqueIds(ids));
+
+                for (const r of this.allMatrixRows) {
+                    const allId = r.slots.ALL ? Number(r.slots.ALL.id) : null;
+                    const standardIds = ['VIEW', 'CREATE', 'UPDATE', 'DELETE', 'APPROVE']
+                        .map(k => r.slots[k] ? Number(r.slots[k].id) : null)
+                        .filter(Boolean);
+
+                    if (row && r.module === row.module && changedId !== null) {
+                        if (isAllSlot && next.has(allId)) {
+                            standardIds.forEach(id => next.delete(id));
+                        } else if (!isAllSlot && standardIds.includes(changedId) && next.has(changedId)) {
+                            if (allId) next.delete(allId);
+                        }
+                    } else if (allId && next.has(allId)) {
+                        standardIds.forEach(id => next.delete(id));
+                    }
                 }
+
+                return Array.from(next);
+            },
+            setListPerms(items, checked) {
+                const ids = uniqueIds((items || []).map(p => p.id));
+                const next = new Set(this.permModal.selectedIds);
+                if (checked) {
+                    ids.forEach(id => next.add(id));
+                } else {
+                    ids.forEach(id => next.delete(id));
+                }
+                this.permModal.selectedIds = this.normalizePermissionIds(Array.from(next));
+            },
+            setModulePerms(row, checked) {
+                if (!row) return;
+                const next = new Set(this.permModal.selectedIds);
+                const allId = row.slots.ALL ? Number(row.slots.ALL.id) : null;
+                const standardIds = ['VIEW', 'CREATE', 'UPDATE', 'DELETE', 'APPROVE']
+                    .map(k => row.slots[k] ? Number(row.slots[k].id) : null)
+                    .filter(Boolean);
+                const extraIds = uniqueIds((row.extra || []).map(p => p.id));
+
+                if (checked) {
+                    if (allId) {
+                        next.add(allId);
+                        standardIds.forEach(id => next.delete(id));
+                    } else {
+                        standardIds.forEach(id => next.add(id));
+                    }
+                    extraIds.forEach(id => next.add(id));
+                } else {
+                    if (allId) next.delete(allId);
+                    standardIds.forEach(id => next.delete(id));
+                    extraIds.forEach(id => next.delete(id));
+                }
+
+                this.permModal.selectedIds = this.normalizePermissionIds(Array.from(next));
             },
             toggleMatrixSlot(row, col) {
                 const perm = row.slots[col];
                 if (!perm) return;
-                const willCheck = !this.permModal.selectedIds.includes(Number(perm.id));
-                this.togglePerm(perm.id);
+                const id = Number(perm.id);
+                const next = new Set(this.permModal.selectedIds);
+                const willCheck = !next.has(id);
 
-                if (col === 'ALL' && willCheck) {
-                    this.setModulePerms(row.items, true);
+                if (willCheck) {
+                    next.add(id);
+                } else {
+                    next.delete(id);
                 }
+
+                this.permModal.selectedIds = this.normalizePermissionIds(Array.from(next), {
+                    changedId: id,
+                    row,
+                    isAllSlot: col === 'ALL',
+                });
             },
             applyPreset(action) {
-                const targetIds = this.permissions
-                    .filter(p => !this.isMenuPermission(p) && this.detectAction(p) === action)
-                    .map(p => Number(p.id));
-                this.permModal.selectedIds = Array.from(new Set([...this.permModal.selectedIds, ...targetIds]));
+                const targetIds = uniqueIds(
+                    this.permissions
+                        .filter(p => !this.isMenuPermission(p) && this.detectAction(p) === action)
+                        .map(p => p.id)
+                );
+                const next = new Set([...this.permModal.selectedIds, ...targetIds]);
+                this.permModal.selectedIds = this.normalizePermissionIds(Array.from(next));
             },
             get filteredLinkDepartments() {
                 const q = this.levelLinkModal.query.trim().toLowerCase();
@@ -670,6 +771,14 @@
                     [d.code, d.name].some(v => (v || '').toLowerCase().includes(q))
                     || (d.job_levels || []).some(l => [l.code, l.name].some(v => (v || '').toLowerCase().includes(q)))
                 );
+            },
+            levelOwnerRole(levelId) {
+                const targetId = Number(levelId);
+                const currentRoleId = Number(this.levelLinkModal.roleId);
+                return this.roles.find(r =>
+                    Number(r.id) !== currentRoleId
+                    && (r.job_levels || []).some(l => Number(l.id) === targetId)
+                ) || null;
             },
             openRoleModal(role = null) {
                 if (role && !this.canUpdate) return;
@@ -683,6 +792,7 @@
             },
             openPermModal(role) {
                 if (!this.canUpdate) return;
+                const rawIds = uniqueIds((role.permissions || []).map(p => p.id));
                 this.permModal = {
                     open: true,
                     saving: false,
@@ -691,27 +801,43 @@
                     roleCode: role.code,
                     roleName: role.name,
                     query: '',
-                    selectedIds: (role.permissions || []).map(p => Number(p.id)),
+                    selectedIds: this.normalizePermissionIds(rawIds),
                 };
             },
-            togglePerm(id) {
+            togglePerm(id, row = null) {
                 const num = Number(id);
-                this.permModal.selectedIds = this.permModal.selectedIds.includes(num)
-                    ? this.permModal.selectedIds.filter(x => x !== num)
-                    : [...this.permModal.selectedIds, num];
+                const next = new Set(this.permModal.selectedIds);
+                if (next.has(num)) {
+                    next.delete(num);
+                } else {
+                    next.add(num);
+                }
+                this.permModal.selectedIds = this.normalizePermissionIds(Array.from(next), {
+                    changedId: num,
+                    row,
+                    isAllSlot: false,
+                });
             },
             async savePermissions() {
                 this.permModal.saving = true;
                 try {
+                    const cleanIds = this.normalizePermissionIds(this.permModal.selectedIds);
+                    this.permModal.selectedIds = cleanIds;
+
                     const url = this.urls.permSyncTemplate.replace('__ROLE__', String(this.permModal.roleId));
                     const res = await fetch(url, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrfToken },
-                        body: JSON.stringify({ permission_ids: this.permModal.selectedIds }),
+                        body: JSON.stringify({ permission_ids: cleanIds }),
                     });
                     const data = await res.json();
                     if (!res.ok) throw new Error(data.message || 'Gagal menyimpan hak akses.');
-                    this.roles = this.roles.map(r => Number(r.id) === Number(data.role.id) ? data.role : r);
+                    if (Array.isArray(data.roles)) {
+                        this.roles = data.roles;
+                    } else if (data.role) {
+                        data.role.permissions = uniqueById(data.role.permissions || []);
+                        this.roles = this.roles.map(r => Number(r.id) === Number(data.role.id) ? data.role : r);
+                    }
                     document.body._x_dataStack?.[0]?.notify?.('Berhasil', data.message);
                     this.permModal.open = false;
                 } catch (e) {
@@ -722,33 +848,54 @@
             },
             openLevelLinkModal(role) {
                 if (!this.canUpdate) return;
+                const ownIds = uniqueIds((role.job_levels || []).map(l => l.id)).filter(id => !this.levelOwnerRole(id));
                 this.levelLinkModal = {
                     open: true,
                     saving: false,
                     roleId: Number(role.id),
                     roleCode: role.code,
                     query: '',
-                    selectedIds: (role.job_levels || []).map(l => Number(l.id)),
+                    selectedIds: ownIds,
                 };
             },
             toggleLevel(id) {
                 const num = Number(id);
-                this.levelLinkModal.selectedIds = this.levelLinkModal.selectedIds.includes(num)
-                    ? this.levelLinkModal.selectedIds.filter(x => x !== num)
-                    : [...this.levelLinkModal.selectedIds, num];
+                const owner = this.levelOwnerRole(num);
+                if (owner) {
+                    document.body._x_dataStack?.[0]?.notify?.(
+                        'Tautan Diblokir',
+                        `Level ini sudah ditautkan ke role ${owner.code}.`
+                    );
+                    return;
+                }
+                const next = new Set(this.levelLinkModal.selectedIds);
+                if (next.has(num)) {
+                    next.delete(num);
+                } else {
+                    next.add(num);
+                }
+                this.levelLinkModal.selectedIds = Array.from(next);
             },
             async saveJobLevels() {
                 this.levelLinkModal.saving = true;
                 try {
+                    const cleanIds = uniqueIds(this.levelLinkModal.selectedIds).filter(id => !this.levelOwnerRole(id));
+                    this.levelLinkModal.selectedIds = cleanIds;
+
                     const url = this.urls.levelSyncTemplate.replace('__ROLE__', String(this.levelLinkModal.roleId));
                     const res = await fetch(url, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrfToken },
-                        body: JSON.stringify({ job_level_ids: this.levelLinkModal.selectedIds }),
+                        body: JSON.stringify({ job_level_ids: cleanIds }),
                     });
                     const data = await res.json();
                     if (!res.ok) throw new Error(data.message || 'Gagal menyimpan tautan level.');
-                    this.roles = this.roles.map(r => Number(r.id) === Number(data.role.id) ? data.role : r);
+                    if (Array.isArray(data.roles)) {
+                        this.roles = data.roles;
+                    } else if (data.role) {
+                        data.role.job_levels = uniqueById(data.role.job_levels || []);
+                        this.roles = this.roles.map(r => Number(r.id) === Number(data.role.id) ? data.role : r);
+                    }
                     if (typeof data.linked_levels_count === 'number') this.linkedLevelsCount = data.linked_levels_count;
                     document.body._x_dataStack?.[0]?.notify?.('Berhasil', data.message);
                     this.levelLinkModal.open = false;

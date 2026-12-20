@@ -36,22 +36,24 @@ class AlertController extends Controller
             }
         }
 
-        return (int) $user->id;
+        return null;
     }
 
     private function buildRecipientQuery(int $empId)
     {
         $emp = Employee::with('jobLevel.roles')->find($empId);
+
         $roleCodes = collect($emp?->jobLevel?->roles ?? [])
             ->pluck('code')
             ->filter()
+            ->map(fn ($c) => strtoupper((string) $c))
             ->values()
             ->all();
 
         if (empty($roleCodes) && $emp && Schema::hasColumn('employees', 'role_id') && Schema::hasTable('roles')) {
             $directRoleCode = DB::table('roles')->where('id', $emp->role_id)->value('code');
             if ($directRoleCode) {
-                $roleCodes = [$directRoleCode];
+                $roleCodes = [strtoupper((string) $directRoleCode)];
             }
         }
 
@@ -59,12 +61,14 @@ class AlertController extends Controller
 
         return DB::table('user_alerts')->where(function ($q) use ($empId, $roleCodes, $deptId) {
             $q->where('recipient_employee_id', $empId);
+
             if (! empty($roleCodes)) {
                 $q->orWhere(function ($sub) use ($roleCodes) {
                     $sub->whereNull('recipient_employee_id')
-                        ->whereIn('recipient_role_code', $roleCodes);
+                        ->whereIn(DB::raw('UPPER(recipient_role_code)'), $roleCodes);
                 });
             }
+
             if ($deptId) {
                 $q->orWhere(function ($sub) use ($deptId) {
                     $sub->whereNull('recipient_employee_id')
@@ -118,7 +122,9 @@ class AlertController extends Controller
             ->where('id', $alert)
             ->update(['read_at' => now(), 'updated_at' => now()]);
 
-        return response()->json(['ok' => true]);
+        $unreadCount = $this->buildRecipientQuery($empId)->whereNull('read_at')->count();
+
+        return response()->json(['ok' => true, 'unread_count' => $unreadCount]);
     }
 
     public function markAllRead(): JsonResponse
@@ -132,6 +138,6 @@ class AlertController extends Controller
             ->whereNull('read_at')
             ->update(['read_at' => now(), 'updated_at' => now()]);
 
-        return response()->json(['ok' => true]);
+        return response()->json(['ok' => true, 'unread_count' => 0]);
     }
 }

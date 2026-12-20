@@ -16,6 +16,7 @@ use App\Support\PermissionGate;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
@@ -114,19 +115,43 @@ class SalesOrderController extends Controller
             ->paginate(15)
             ->withQueryString();
 
-        $customers = Customer::where('is_active', true)->orderBy('name')->get(['id', 'code', 'name', 'currency_code', 'discount_percent', 'credit_limit', 'is_bonded_zone']);
-        $currencies = Currency::where('is_active', true)->orderByDesc('is_base')->orderBy('code')->get(['code', 'symbol', 'exchange_rate_to_idr', 'is_base']);
-        $items = Item::where('is_active', true)->orderBy('sku')->get(['id', 'sku', 'name', 'unit_id']);
+        $customers = Customer::where('is_active', true)
+            ->orderBy('name')
+            ->get(['id', 'code', 'name', 'currency_code', 'discount_percent', 'credit_limit', 'is_bonded_zone']);
+
+        $currencies = Currency::where('is_active', true)
+            ->orderByDesc('is_base')
+            ->orderBy('code')
+            ->get(['code', 'symbol', 'exchange_rate_to_idr', 'is_base']);
+
+        // Filter item untuk SO: prioritaskan FG / Finished Good atau yang punya BOM aktif
+        $activeBomItemIds = BomHeader::where('is_active', true)
+            ->pluck('finished_item_id')
+            ->filter()
+            ->unique()
+            ->values();
+
+        $itemQuery = Item::where('is_active', true);
+        if (Schema::hasColumn('items', 'item_type')) {
+            $itemQuery->where(function ($q) use ($activeBomItemIds) {
+                $q->whereIn('item_type', ['FG', 'FINISHED_GOOD', 'FINISHED', 'PRODUCT'])
+                    ->orWhereIn('id', $activeBomItemIds);
+            });
+        } elseif ($activeBomItemIds->isNotEmpty()) {
+            $itemQuery->whereIn('id', $activeBomItemIds);
+        }
+
+        $items = $itemQuery->orderBy('sku')->get(['id', 'sku', 'name', 'unit_id']);
         $units = Unit::where('is_active', true)->orderBy('code')->get(['id', 'code']);
         $boms = BomHeader::where('is_active', true)->orderBy('bom_code')->get(['id', 'bom_code', 'finished_item_id', 'version']);
 
         $nextSoNumber = $this->generateSoNumber();
 
         $stats = [
-            'total' => SalesOrder::count(),
+            'total'            => SalesOrder::count(),
             'pending_approval' => SalesOrder::where('status', 'PENDING_APPROVAL')->count(),
-            'approved_active' => SalesOrder::whereIn('status', ['APPROVED', 'STOCK_CHECK', 'RESERVED', 'IN_PRODUCTION', 'FG_READY'])->count(),
-            'delivered' => SalesOrder::where('status', 'DELIVERED')->count(),
+            'approved_active'  => SalesOrder::whereIn('status', ['APPROVED', 'STOCK_CHECK', 'RESERVED', 'IN_PRODUCTION', 'FG_READY'])->count(),
+            'delivered'        => SalesOrder::where('status', 'DELIVERED')->count(),
         ];
 
         $canApprove = $this->canSo('approve');
@@ -163,25 +188,25 @@ class SalesOrderController extends Controller
                 : $this->generateSoNumber();
 
             $so = SalesOrder::create([
-                'so_number' => $soNumber,
-                'buyer_po_no' => strtoupper(trim($validated['buyer_po_no'])),
-                'customer_id' => $validated['customer_id'],
+                'so_number'     => $soNumber,
+                'buyer_po_no'   => strtoupper(trim($validated['buyer_po_no'])),
+                'customer_id'   => $validated['customer_id'],
                 'currency_code' => strtoupper($validated['currency_code']),
                 'exchange_rate' => $validated['exchange_rate'],
-                'order_date' => $validated['order_date'],
+                'order_date'    => $validated['order_date'],
                 'delivery_date' => $validated['delivery_date'],
-                'incoterms' => $validated['incoterms'],
-                'bc_doc_type' => $validated['bc_doc_type'],
+                'incoterms'     => $validated['incoterms'],
+                'bc_doc_type'   => $validated['bc_doc_type'],
                 ...$totals,
-                'status' => $directApprove ? 'APPROVED' : ($submitNow ? 'PENDING_APPROVAL' : 'DRAFT'),
-                'revision_no' => 0,
-                'notes' => $validated['notes'] ?? null,
-                'created_by' => $actorId,
-                'updated_by' => $actorId,
-                'submitted_by' => $submitNow ? $actorId : null,
-                'submitted_at' => $submitNow ? now() : null,
-                'approved_by' => $directApprove ? $actorId : null,
-                'approved_at' => $directApprove ? now() : null,
+                'status'        => $directApprove ? 'APPROVED' : ($submitNow ? 'PENDING_APPROVAL' : 'DRAFT'),
+                'revision_no'   => 0,
+                'notes'         => $validated['notes'] ?? null,
+                'created_by'    => $actorId,
+                'updated_by'    => $actorId,
+                'submitted_by'  => $submitNow ? $actorId : null,
+                'submitted_at'  => $submitNow ? now() : null,
+                'approved_by'   => $directApprove ? $actorId : null,
+                'approved_at'   => $directApprove ? now() : null,
             ]);
 
             $this->syncItems($so, $validated['items']);
@@ -197,12 +222,14 @@ class SalesOrderController extends Controller
             return $so;
         });
 
-        if ($submitNow && ! $directApprove) {
+        if ($directApprove) {
+            $this->notifyPpicForStockCheck($so);
+        } elseif ($submitNow) {
             $this->notifyApprovers($so);
         }
 
         return back()->with('toast', [
-            'title' => 'Sales Order Tersimpan',
+            'title'   => 'Sales Order Tersimpan',
             'message' => "{$so->so_number} berstatus {$so->status}.",
         ]);
     }
@@ -210,7 +237,13 @@ class SalesOrderController extends Controller
     public function update(Request $request, SalesOrder $salesOrder): RedirectResponse
     {
         abort_unless($this->canSo('update'), 403, 'Anda tidak memiliki hak akses Update Sales Order.');
-        abort_unless(in_array($salesOrder->status, ['DRAFT', 'REJECTED'], true), 422, 'Hanya SO DRAFT atau REJECTED yang bisa diubah.');
+
+        $status = strtoupper(trim((string) $salesOrder->status));
+        abort_unless(
+            in_array($status, ['DRAFT', 'REJECTED'], true),
+            422,
+            'Hanya SO DRAFT atau REJECTED yang bisa diubah.'
+        );
 
         $validated = $this->validatePayload($request, $salesOrder->id);
         $actorId = $this->actorId();
@@ -220,21 +253,21 @@ class SalesOrderController extends Controller
             $totals = $this->computeTotals($validated);
 
             $salesOrder->update([
-                'buyer_po_no' => strtoupper(trim($validated['buyer_po_no'])),
-                'customer_id' => $validated['customer_id'],
-                'currency_code' => strtoupper($validated['currency_code']),
-                'exchange_rate' => $validated['exchange_rate'],
-                'order_date' => $validated['order_date'],
-                'delivery_date' => $validated['delivery_date'],
-                'incoterms' => $validated['incoterms'],
-                'bc_doc_type' => $validated['bc_doc_type'],
+                'buyer_po_no'      => strtoupper(trim($validated['buyer_po_no'])),
+                'customer_id'      => $validated['customer_id'],
+                'currency_code'    => strtoupper($validated['currency_code']),
+                'exchange_rate'    => $validated['exchange_rate'],
+                'order_date'       => $validated['order_date'],
+                'delivery_date'    => $validated['delivery_date'],
+                'incoterms'        => $validated['incoterms'],
+                'bc_doc_type'      => $validated['bc_doc_type'],
                 ...$totals,
-                'notes' => $validated['notes'] ?? null,
+                'notes'            => $validated['notes'] ?? null,
                 'rejection_reason' => null,
-                'updated_by' => $actorId,
-                'status' => $submitNow ? 'PENDING_APPROVAL' : $salesOrder->status,
-                'submitted_by' => $submitNow ? $actorId : $salesOrder->submitted_by,
-                'submitted_at' => $submitNow ? now() : $salesOrder->submitted_at,
+                'updated_by'       => $actorId,
+                'status'           => $submitNow ? 'PENDING_APPROVAL' : $salesOrder->status,
+                'submitted_by'     => $submitNow ? $actorId : $salesOrder->submitted_by,
+                'submitted_at'     => $submitNow ? now() : $salesOrder->submitted_at,
             ]);
 
             $salesOrder->items()->delete();
@@ -255,15 +288,17 @@ class SalesOrderController extends Controller
     public function submit(SalesOrder $salesOrder): RedirectResponse
     {
         abort_unless($this->canSo('create') || $this->canSo('update'), 403);
-        abort_unless(in_array($salesOrder->status, ['DRAFT', 'REJECTED'], true), 422);
+
+        $status = strtoupper(trim((string) $salesOrder->status));
+        abort_unless(in_array($status, ['DRAFT', 'REJECTED'], true), 422);
 
         $actorId = $this->actorId();
         $salesOrder->update([
-            'status' => 'PENDING_APPROVAL',
+            'status'           => 'PENDING_APPROVAL',
             'rejection_reason' => null,
-            'submitted_by' => $actorId,
-            'submitted_at' => now(),
-            'updated_by' => $actorId,
+            'submitted_by'     => $actorId,
+            'submitted_at'     => now(),
+            'updated_by'       => $actorId,
         ]);
 
         $this->writeLog($salesOrder->id, 'SUBMITTED', $actorId, 'Diajukan ke Approval Center');
@@ -275,15 +310,17 @@ class SalesOrderController extends Controller
     public function approve(SalesOrder $salesOrder): RedirectResponse
     {
         abort_unless($this->canSo('approve'), 403, 'Anda tidak memiliki hak akses Approve Sales Order.');
-        abort_unless($salesOrder->status === 'PENDING_APPROVAL', 422, 'Hanya SO PENDING_APPROVAL yang bisa di-approve.');
+
+        $status = strtoupper(trim((string) $salesOrder->status));
+        abort_unless($status === 'PENDING_APPROVAL', 422, 'Hanya SO PENDING_APPROVAL yang bisa di-approve.');
 
         $actorId = $this->actorId();
         DB::transaction(function () use ($salesOrder, $actorId) {
             $salesOrder->update([
-                'status' => 'APPROVED',
+                'status'      => 'APPROVED',
                 'approved_by' => $actorId,
                 'approved_at' => now(),
-                'updated_by' => $actorId,
+                'updated_by'  => $actorId,
             ]);
             $this->writeLog($salesOrder->id, 'APPROVED', $actorId, 'Disetujui — siap handoff ke PPIC');
         });
@@ -301,22 +338,29 @@ class SalesOrderController extends Controller
             );
         }
 
-        return back()->with('toast', ['title' => 'SO Disetujui', 'message' => "{$salesOrder->so_number} telah APPROVED & siap dicek stok PPIC."]);
+        $this->notifyPpicForStockCheck($salesOrder);
+
+        return back()->with('toast', [
+            'title'   => 'SO Disetujui',
+            'message' => "{$salesOrder->so_number} telah APPROVED & notifikasi STOCK_CHECK dikirim ke PPIC.",
+        ]);
     }
 
     public function reject(Request $request, SalesOrder $salesOrder): RedirectResponse
     {
         abort_unless($this->canSo('approve'), 403, 'Anda tidak memiliki hak akses Reject Sales Order.');
-        abort_unless($salesOrder->status === 'PENDING_APPROVAL', 422);
+
+        $status = strtoupper(trim((string) $salesOrder->status));
+        abort_unless($status === 'PENDING_APPROVAL', 422);
 
         $data = $request->validate(['reason' => ['required', 'string', 'max:500']]);
         $reason = trim($data['reason']);
         $actorId = $this->actorId();
 
         $salesOrder->update([
-            'status' => 'REJECTED',
+            'status'           => 'REJECTED',
             'rejection_reason' => $reason,
-            'updated_by' => $actorId,
+            'updated_by'       => $actorId,
         ]);
         $this->writeLog($salesOrder->id, 'REJECTED', $actorId, 'Ditolak: ' . $reason);
 
@@ -339,7 +383,9 @@ class SalesOrderController extends Controller
     public function revise(Request $request, SalesOrder $salesOrder): RedirectResponse
     {
         abort_unless($this->canSo('approve') || $this->canSo('update'), 403);
-        abort_unless(in_array($salesOrder->status, ['PENDING_APPROVAL', 'APPROVED', 'STOCK_CHECK'], true), 422);
+
+        $status = strtoupper(trim((string) $salesOrder->status));
+        abort_unless(in_array($status, ['PENDING_APPROVAL', 'APPROVED', 'STOCK_CHECK'], true), 422);
 
         $data = $request->validate(['reason' => ['nullable', 'string', 'max:500']]);
         $reason = trim((string) ($data['reason'] ?? ''));
@@ -348,12 +394,12 @@ class SalesOrderController extends Controller
         $nextRev = (int) $salesOrder->revision_no + 1;
 
         $salesOrder->update([
-            'status' => 'DRAFT',
-            'revision_no' => $nextRev,
+            'status'           => 'DRAFT',
+            'revision_no'      => $nextRev,
             'rejection_reason' => $reason !== '' ? $reason : null,
-            'approved_by' => null,
-            'approved_at' => null,
-            'updated_by' => $actorId,
+            'approved_by'      => null,
+            'approved_at'      => null,
+            'updated_by'       => $actorId,
         ]);
 
         $note = "Diminta revisi ke Rev-{$nextRev}" . ($reason !== '' ? " — Catatan: {$reason}" : '');
@@ -373,27 +419,17 @@ class SalesOrderController extends Controller
         }
 
         return back()->with('toast', [
-            'title' => 'Dikembalikan untuk Revisi',
+            'title'   => 'Dikembalikan untuk Revisi',
             'message' => "{$salesOrder->so_number} kini Rev-{$nextRev} (DRAFT).",
         ]);
-    }
-
-    public function cancel(Request $request, SalesOrder $salesOrder): RedirectResponse
-    {
-        abort_unless($this->canSo('cancel'), 403);
-        abort_unless(! in_array($salesOrder->status, ['DELIVERED', 'CANCELLED'], true), 422);
-
-        $actorId = $this->actorId();
-        $salesOrder->update(['status' => 'CANCELLED', 'updated_by' => $actorId]);
-        $this->writeLog($salesOrder->id, 'CANCELLED', $actorId, trim((string) $request->input('reason', 'Dibatalkan oleh Marketing')));
-
-        return back()->with('toast', ['title' => 'SO Dibatalkan', 'message' => "{$salesOrder->so_number} dibatalkan."]);
     }
 
     public function destroy(SalesOrder $salesOrder): RedirectResponse
     {
         abort_unless($this->canSo('delete'), 403);
-        abort_unless($salesOrder->status === 'DRAFT', 422, 'Hanya SO DRAFT yang boleh dihapus.');
+
+        $status = strtoupper(trim((string) $salesOrder->status));
+        abort_unless($status === 'DRAFT', 422, 'Hanya SO DRAFT yang boleh dihapus.');
 
         $soNumber = $salesOrder->so_number;
         $salesOrder->delete();
@@ -414,7 +450,8 @@ class SalesOrderController extends Controller
         ]);
 
         $creatorName = $this->resolvePersonName($salesOrder->created_by ?? $salesOrder->updated_by);
-        $isApproved = in_array($salesOrder->status, ['APPROVED', 'STOCK_CHECK', 'RESERVED', 'IN_PRODUCTION', 'FG_READY', 'DELIVERED'], true)
+        $status = strtoupper(trim((string) $salesOrder->status));
+        $isApproved = in_array($status, ['APPROVED', 'STOCK_CHECK', 'RESERVED', 'IN_PRODUCTION', 'FG_READY', 'DELIVERED'], true)
             || ! empty($salesOrder->approved_by)
             || ! empty($salesOrder->approved_at);
 
@@ -438,24 +475,24 @@ class SalesOrderController extends Controller
         }
 
         return $request->validate([
-            'so_number' => ['nullable', 'string', 'max:40', $soNumberRule],
-            'buyer_po_no' => ['required', 'string', 'max:80'],
-            'customer_id' => ['required', 'exists:customers,id'],
-            'currency_code' => ['required', 'string', 'exists:currencies,code'],
-            'exchange_rate' => ['required', 'numeric', 'gt:0'],
-            'order_date' => ['required', 'date'],
-            'delivery_date' => ['required', 'date', 'after_or_equal:order_date'],
-            'incoterms' => ['required', Rule::in(['EXW', 'FOB', 'CIF', 'LOCO', 'DDP'])],
-            'bc_doc_type' => ['required', Rule::in(['BC_27', 'BC_30', 'BC_41', 'NON_BC'])],
-            'discount_percent' => ['required', 'numeric', 'min:0', 'max:100'],
-            'tax_percent' => ['required', 'numeric', 'min:0', 'max:100'],
-            'notes' => ['nullable', 'string', 'max:2000'],
-            'items' => ['required', 'array', 'min:1'],
-            'items.*.item_id' => ['required', 'exists:items,id'],
+            'so_number'           => ['nullable', 'string', 'max:40', $soNumberRule],
+            'buyer_po_no'         => ['required', 'string', 'max:80'],
+            'customer_id'         => ['required', 'exists:customers,id'],
+            'currency_code'       => ['required', 'string', 'exists:currencies,code'],
+            'exchange_rate'       => ['required', 'numeric', 'gt:0'],
+            'order_date'          => ['required', 'date'],
+            'delivery_date'       => ['required', 'date', 'after_or_equal:order_date'],
+            'incoterms'           => ['required', Rule::in(['EXW', 'FOB', 'CIF', 'LOCO', 'DDP'])],
+            'bc_doc_type'         => ['required', Rule::in(['BC_27', 'BC_30', 'BC_41', 'NON_BC'])],
+            'discount_percent'    => ['required', 'numeric', 'min:0', 'max:100'],
+            'tax_percent'         => ['required', 'numeric', 'min:0', 'max:100'],
+            'notes'               => ['nullable', 'string', 'max:2000'],
+            'items'               => ['required', 'array', 'min:1'],
+            'items.*.item_id'     => ['required', 'exists:items,id'],
             'items.*.bom_header_id' => ['nullable', 'exists:bom_headers,id'],
-            'items.*.unit_id' => ['required', 'exists:units,id'],
-            'items.*.qty_order' => ['required', 'numeric', 'gt:0'],
-            'items.*.unit_price' => ['required', 'numeric', 'min:0'],
+            'items.*.unit_id'     => ['required', 'exists:units,id'],
+            'items.*.qty_order'   => ['required', 'numeric', 'gt:0'],
+            'items.*.unit_price'  => ['required', 'numeric', 'min:0'],
         ]);
     }
 
@@ -472,12 +509,12 @@ class SalesOrderController extends Controller
         $grandTotal = round($afterDiscount + $taxAmount, 2);
 
         return [
-            'subtotal' => $subtotal,
+            'subtotal'         => $subtotal,
             'discount_percent' => (float) $validated['discount_percent'],
-            'discount_amount' => $discountAmount,
-            'tax_percent' => (float) $validated['tax_percent'],
-            'tax_amount' => $taxAmount,
-            'grand_total' => $grandTotal,
+            'discount_amount'  => $discountAmount,
+            'tax_percent'      => (float) $validated['tax_percent'],
+            'tax_amount'       => $taxAmount,
+            'grand_total'      => $grandTotal,
         ];
     }
 
@@ -488,13 +525,13 @@ class SalesOrderController extends Controller
             $price = (float) $row['unit_price'];
             SalesOrderItem::create([
                 'sales_order_id' => $so->id,
-                'item_id' => $row['item_id'],
-                'bom_header_id' => $row['bom_header_id'] ?? null,
-                'unit_id' => $row['unit_id'],
-                'qty_order' => $qty,
-                'unit_price' => $price,
-                'line_total' => round($qty * $price, 2),
-                'sort_order' => $idx + 1,
+                'item_id'        => $row['item_id'],
+                'bom_header_id'  => $row['bom_header_id'] ?? null,
+                'unit_id'        => $row['unit_id'],
+                'qty_order'      => $qty,
+                'unit_price'     => $price,
+                'line_total'     => round($qty * $price, 2),
+                'sort_order'     => $idx + 1,
             ]);
         }
     }
@@ -515,10 +552,10 @@ class SalesOrderController extends Controller
         }
         DB::table('sales_order_logs')->insert([
             'sales_order_id' => $soId,
-            'action' => $action,
-            'actor_id' => $actorId,
-            'note' => $note,
-            'created_at' => now(),
+            'action'         => $action,
+            'actor_id'       => $actorId,
+            'note'           => $note,
+            'created_at'     => now(),
         ]);
     }
 
@@ -539,6 +576,48 @@ class SalesOrderController extends Controller
             actionUrl: route('marketing.sales-orders.index', ['status' => 'PENDING_APPROVAL']),
             dedupePrefix: "so:{$salesOrder->id}:submitted:rev{$salesOrder->revision_no}"
         );
+    }
+
+    private function notifyPpicForStockCheck(SalesOrder $salesOrder, ?Employee $approver = null): void
+    {
+        $soCode = $salesOrder->so_number ?? ('SO-' . $salesOrder->id);
+        $byName = $approver?->name ?? ($this->resolvePersonName($salesOrder->approved_by) ?? 'Sistem');
+        $actionUrl = Route::has('ppic.stock-check.index')
+            ? route('ppic.stock-check.index', ['so_id' => $salesOrder->id])
+            : route('marketing.sales-orders.index', ['q' => $soCode]);
+
+        $this->alerts->notifyPermissionHolders(
+            permissionCodes: [
+                'menu.ppic.view',
+                'ppic.stock_check.view',
+                'ppic.stock_check.run',
+                'ppic.view',
+                'ppic.all',
+            ],
+            module: 'ppic',
+            eventType: 'STOCK_CHECK_REQUIRED',
+            title: "Perlu STOCK_CHECK: {$soCode}",
+            message: "SO {$soCode} telah di-approve oleh {$byName}. Mohon segera lakukan Cek Stok & Reservasi BOM (is_mrp_included = 1).",
+            severity: 'warning',
+            actionUrl: $actionUrl,
+            dedupePrefix: "so:{$salesOrder->id}:stock_check_req"
+        );
+
+        if (Schema::hasTable('workflow_notifications')) {
+            DB::table('workflow_notifications')->insert([
+                'recipient_employee_id' => null,
+                'department_code'       => 'PPIC',
+                'role_code'             => 'PPIC_HEAD',
+                'module'                => 'PPIC',
+                'severity'              => 'warning',
+                'title'                 => "Perlu STOCK_CHECK: {$soCode}",
+                'message'               => "SO {$soCode} telah di-approve oleh {$byName}. Mohon segera lakukan Cek Stok & Reservasi BOM (is_mrp_included = 1).",
+                'action_url'            => $actionUrl,
+                'read_at'               => null,
+                'created_at'            => now(),
+                'updated_at'            => now(),
+            ]);
+        }
     }
 
     private function resolveRoleIds(object $emp): array
@@ -667,5 +746,56 @@ class SalesOrderController extends Controller
         }
 
         return null;
+    }
+
+    public function cancel(Request $request, SalesOrder $salesOrder): RedirectResponse
+    {
+        abort_unless($this->canSo('cancel'), 403);
+
+        $status = strtoupper(trim((string) $salesOrder->status));
+        abort_unless(! in_array($status, ['DELIVERED', 'CANCELLED', 'CANCEL_REQUESTED'], true), 422);
+
+        $data = $request->validate(['reason' => ['required', 'string', 'max:500']]);
+        $reason = trim($data['reason']);
+        $actorId = $this->actorId();
+
+        if (in_array($status, ['DRAFT', 'REJECTED'], true)) {
+            $salesOrder->update([
+                'status'           => 'CANCELLED',
+                'rejection_reason' => $reason,
+                'updated_by'       => $actorId,
+            ]);
+            $this->writeLog($salesOrder->id, 'CANCELLED', $actorId, $reason);
+
+            return back()->with('toast', ['title' => 'SO Dibatalkan', 'message' => "{$salesOrder->so_number} dibatalkan."]);
+        }
+
+        $salesOrder->update([
+            'status'           => 'CANCEL_REQUESTED',
+            'rejection_reason' => $reason,
+            'updated_by'       => $actorId,
+        ]);
+        $this->writeLog($salesOrder->id, 'CANCEL_REQUESTED', $actorId, "Pengajuan batal: {$reason}");
+
+        $this->alerts->notifyPermissionHolders(
+            permissionCodes: [
+                'sales_order.approve',
+                'sales_order.create.approve',
+                'sales_order.all',
+                'menu.sales_order.approve',
+            ],
+            module: 'sales_order',
+            eventType: 'CANCEL_REQUESTED',
+            title: "Approval Batal SO: {$salesOrder->so_number}",
+            message: "PO {$salesOrder->buyer_po_no} mengajukan pembatalan: {$reason}",
+            severity: 'warning',
+            actionUrl: route('marketing.sales-orders.index', ['status' => 'CANCEL_REQUESTED']),
+            dedupePrefix: "so:{$salesOrder->id}:cancel_req:rev{$salesOrder->revision_no}"
+        );
+
+        return back()->with('toast', [
+            'title'   => 'Pengajuan Batal Dikirim',
+            'message' => "{$salesOrder->so_number} menunggu approval pembatalan.",
+        ]);
     }
 }

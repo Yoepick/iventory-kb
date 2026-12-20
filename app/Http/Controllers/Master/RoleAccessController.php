@@ -68,32 +68,14 @@ class RoleAccessController extends Controller
     {
         abort_unless($this->canRole('view'), 403, 'Anda tidak memiliki hak akses View Role.');
 
-        $roles = Role::query()
-            ->with([
-                'permissions:id,module,action,code,name',
-                'jobLevels' => fn ($q) => $q
-                    ->with('department:id,code,name')
-                    ->withCount('employees')
-                    ->orderBy('department_id')
-                    ->orderBy('tier_rank'),
-            ])
-            ->orderBy('code')
-            ->get();
+        $roles = $this->loadAllRoles();
 
         $permissions = Permission::query()
             ->orderBy('module')
             ->orderBy('action')
             ->get(['id', 'module', 'action', 'code', 'name']);
 
-        $departments = Department::query()
-            ->with([
-                'jobLevels' => fn ($q) => $q
-                    ->withCount('employees')
-                    ->orderBy('tier_rank')
-                    ->orderBy('code'),
-            ])
-            ->orderBy('code')
-            ->get(['id', 'code', 'name', 'is_active']);
+        $departments = $this->loadAllDepartments();
 
         $stats = [
             'role_total' => $roles->count(),
@@ -171,30 +153,29 @@ class RoleAccessController extends Controller
             'permission_ids.*' => ['integer', 'exists:permissions,id'],
         ]);
 
-        $permissionIds = collect($validated['permission_ids'] ?? [])
+        $rawIds = collect($validated['permission_ids'] ?? [])
             ->map(fn ($id) => (int) $id)
             ->filter(fn ($id) => $id > 0)
             ->unique()
-            ->values()
-            ->all();
+            ->values();
+
+        $permissionIds = $this->normalizePermissionIds($rawIds->all());
 
         DB::transaction(function () use ($role, $permissionIds) {
             $role->permissions()->sync($permissionIds);
         });
 
-        // Jika PermissionGate / cache dipakai, bersihkan di sini bila ada method-nya
         if (method_exists(PermissionGate::class, 'flush')) {
             PermissionGate::flush();
         }
 
-        $updated = $role->load([
-            'permissions:id,module,action,code,name',
-            'jobLevels' => fn ($q) => $q->with('department:id,code,name')->withCount('employees'),
-        ]);
+        $allRoles = $this->loadAllRoles();
+        $updated = $allRoles->firstWhere('id', $role->id) ?? $this->loadRoleRelations($role);
 
         return response()->json([
             'message' => "Hak akses pada role {$role->code} berhasil disimpan.",
             'role' => $updated,
+            'roles' => $allRoles,
         ]);
     }
 
@@ -207,19 +188,172 @@ class RoleAccessController extends Controller
             'job_level_ids.*' => ['integer', 'exists:job_levels,id'],
         ]);
 
-        $role->jobLevels()->sync($validated['job_level_ids'] ?? []);
+        $jobLevelIds = collect($validated['job_level_ids'] ?? [])
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
+            ->unique()
+            ->values()
+            ->all();
 
-        $updated = $role->load([
-            'permissions:id,module,action,code,name',
-            'jobLevels' => fn ($q) => $q->with('department:id,code,name')->withCount('employees'),
-        ]);
+        // Blokir eksklusif: 1 departemen/level hanya boleh ditautkan ke 1 role.
+        if (! empty($jobLevelIds)) {
+            $conflicts = DB::table('job_level_role as jlr')
+                ->join('roles as r', 'r.id', '=', 'jlr.role_id')
+                ->join('job_levels as jl', 'jl.id', '=', 'jlr.job_level_id')
+                ->leftJoin('departments as d', 'd.id', '=', 'jl.department_id')
+                ->whereIn('jlr.job_level_id', $jobLevelIds)
+                ->where('jlr.role_id', '!=', $role->id)
+                ->select([
+                    'jlr.job_level_id',
+                    'r.code as role_code',
+                    'r.name as role_name',
+                    'jl.code as level_code',
+                    'jl.name as level_name',
+                    'd.code as dept_code',
+                ])
+                ->get();
 
+            if ($conflicts->isNotEmpty()) {
+                $summary = $conflicts
+                    ->map(fn ($c) => "{$c->dept_code}/{$c->level_code} sudah dipakai role {$c->role_code}")
+                    ->implode('; ');
+
+                return response()->json([
+                    'message' => "Gagal menyimpan: {$summary}. Lepas dulu dari role tersebut atau pilih level lain.",
+                    'conflicts' => $conflicts,
+                ], 422);
+            }
+        }
+
+        DB::transaction(function () use ($role, $jobLevelIds) {
+            $role->jobLevels()->sync($jobLevelIds);
+        });
+
+        if (method_exists(PermissionGate::class, 'flush')) {
+            PermissionGate::flush();
+        }
+
+        $allRoles = $this->loadAllRoles();
+        $updated = $allRoles->firstWhere('id', $role->id) ?? $this->loadRoleRelations($role);
         $linkedCount = DB::table('job_level_role')->distinct('job_level_id')->count('job_level_id');
 
         return response()->json([
             'message' => "Tautan departemen & level untuk role {$role->code} berhasil disimpan.",
             'role' => $updated,
+            'roles' => $allRoles,
             'linked_levels_count' => $linkedCount,
+        ]);
+    }
+
+    private function normalizePermissionIds(array $ids): array
+    {
+        $idSet = array_flip(array_map('intval', $ids));
+        if (empty($idSet)) {
+            return [];
+        }
+
+        $allPerms = Permission::query()
+            ->whereIn('id', array_keys($idSet))
+            ->get(['id', 'module', 'action', 'code']);
+
+        $byCode = [];
+        foreach ($allPerms as $perm) {
+            $key = strtolower(trim((string) $perm->code));
+            if ($key !== '' && isset($byCode[$key])) {
+                unset($idSet[(int) $perm->id]);
+                continue;
+            }
+            $byCode[$key] = (int) $perm->id;
+        }
+
+        $grouped = [];
+        foreach ($allPerms as $perm) {
+            $pid = (int) $perm->id;
+            if (! isset($idSet[$pid])) {
+                continue;
+            }
+            $code = strtolower((string) $perm->code);
+            $mod = strtolower((string) $perm->module);
+            if (str_starts_with($mod, 'menu_') || str_starts_with($code, 'menu.')) {
+                continue;
+            }
+            $modKey = ($mod === 'master' && str_contains($code, '.'))
+                ? explode('.', $code)[0]
+                : $mod;
+
+            $grouped[$modKey][] = $perm;
+        }
+
+        $standardActions = ['VIEW', 'CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'APPROVAL', 'CREATE_APPROVE'];
+        foreach ($grouped as $perms) {
+            $hasAll = collect($perms)->contains(function ($p) {
+                $act = strtoupper(trim((string) $p->action));
+                $code = strtolower((string) $p->code);
+
+                return $act === 'ALL' || str_ends_with($code, '.all');
+            });
+
+            if (! $hasAll) {
+                continue;
+            }
+
+            foreach ($perms as $p) {
+                $act = strtoupper(trim((string) $p->action));
+                $code = strtolower((string) $p->code);
+                $isAll = $act === 'ALL' || str_ends_with($code, '.all');
+
+                if (! $isAll && in_array($act, $standardActions, true)) {
+                    unset($idSet[(int) $p->id]);
+                }
+            }
+        }
+
+        return array_values(array_map('intval', array_keys($idSet)));
+    }
+
+    private function loadAllDepartments()
+    {
+        return Department::query()
+            ->with([
+                'jobLevels' => fn ($q) => $q
+                    ->withCount('employees')
+                    ->orderBy('tier_rank')
+                    ->orderBy('code'),
+            ])
+            ->orderBy('code')
+            ->get(['id', 'code', 'name', 'is_active']);
+    }
+
+    private function loadAllRoles()
+    {
+        return Role::query()
+            ->with([
+                'permissions' => fn ($q) => $q
+                    ->select('permissions.id', 'module', 'action', 'code', 'name')
+                    ->orderBy('module')
+                    ->orderBy('action'),
+                'jobLevels' => fn ($q) => $q
+                    ->with('department:id,code,name')
+                    ->withCount('employees')
+                    ->orderBy('department_id')
+                    ->orderBy('tier_rank'),
+            ])
+            ->orderBy('code')
+            ->get();
+    }
+
+    private function loadRoleRelations(Role $role): Role
+    {
+        return $role->load([
+            'permissions' => fn ($q) => $q
+                ->select('permissions.id', 'module', 'action', 'code', 'name')
+                ->orderBy('module')
+                ->orderBy('action'),
+            'jobLevels' => fn ($q) => $q
+                ->with('department:id,code,name')
+                ->withCount('employees')
+                ->orderBy('department_id')
+                ->orderBy('tier_rank'),
         ]);
     }
 }

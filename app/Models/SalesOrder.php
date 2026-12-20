@@ -57,4 +57,8 @@ class SalesOrder extends Model
     {
         return $this->hasMany(SalesOrderLog::class)->latest('id');
     }
+    public function getCodeAttribute(): ?string
+    {
+        return $this->attributes['so_number'] ?? null;
+    }
 }
