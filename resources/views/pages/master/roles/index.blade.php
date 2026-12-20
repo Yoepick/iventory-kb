@@ -2,7 +2,7 @@
 
 @section('title', 'Hak Akses Role')
 @section('page_title', 'Hak Akses Role')
-@section('page_subtitle', 'Model relasi Role → Departemen & Level Jabatan ← Karyawan untuk kontrol tombol View, Create, Update, Delete, Approve & Gudang')
+@section('page_subtitle', 'Model relasi Role → Departemen & Level Jabatan ← Karyawan untuk kontrol tombol View, Create, Update, Delete, Approve, Gudang & Lini WIP')
 
 @section('content')
 @php
@@ -53,6 +53,7 @@
     $canCreateRole = $hasRolePerm('create');
     $canUpdateRole = $hasRolePerm('update');
     $canDeleteRole = $hasRolePerm('delete');
+    $workCentersList = collect($workCenters ?? [])->values();
 @endphp
 
 <div
@@ -61,6 +62,7 @@
         permissions: @js($permissions),
         departments: @js($departments),
         warehouses: @js($warehouses),
+        workCenters: @js($workCentersList),
         linkedLevelsCount: @js($stats['linked_levels']),
         csrfToken: @js(csrf_token()),
         canCreate: @js($canCreateRole),
@@ -72,6 +74,9 @@
             permSyncTemplate: @js(route('master.roles.permissions.sync', ['role' => '__ROLE__'])),
             levelSyncTemplate: @js(route('master.roles.levels.sync', ['role' => '__ROLE__'])),
             warehouseSyncTemplate: @js(route('master.roles.warehouses.sync', ['role' => '__ROLE__'])),
+            workCenterSyncTemplate: @js(\Illuminate\Support\Facades\Route::has('master.roles.work-centers.sync')
+                ? route('master.roles.work-centers.sync', ['role' => '__ROLE__'])
+                : url('/master/roles/__ROLE__/work-centers/sync')),
         },
         flashToast: @js(session('toast')),
     })"
@@ -117,7 +122,7 @@
     <div class="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div class="relative w-full sm:w-72">
             <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-slate-400 text-xs">⌕</span>
-            <input type="text" x-model="search" placeholder="Cari role, permission, departemen, atau gudang..." class="w-full text-xs rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white pl-8 pr-3.5 py-2 focus:outline-none focus:border-indigo-500">
+            <input type="text" x-model="search" placeholder="Cari role, permission, departemen, gudang, atau lini..." class="w-full text-xs rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white pl-8 pr-3.5 py-2 focus:outline-none focus:border-indigo-500">
         </div>
         @if ($canCreateRole)
             <button type="button" @click="openRoleModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 text-white text-xs font-semibold shadow-sm hover:opacity-95 transition">+ Tambah Role</button>
@@ -154,6 +159,10 @@
                                 <span>Gudang</span>
                                 <span class="px-1.5 rounded-full bg-emerald-700 text-white text-[10px] font-mono tabular-nums" x-text="uniqueIds((role.warehouses || []).map(w => w.id)).length"></span>
                             </button>
+                            <button type="button" @click="openWorkCenterModal(role)" class="px-3 py-1.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold transition inline-flex items-center gap-1.5">
+                                <span>Lini / WIP</span>
+                                <span class="px-1.5 rounded-full bg-amber-700 text-white text-[10px] font-mono tabular-nums" x-text="uniqueIds((role.work_centers || []).map(wc => wc.id)).length"></span>
+                            </button>
                             <button type="button" @click="openRoleModal(role)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold">Edit</button>
                         @endif
                         @if ($canDeleteRole)
@@ -166,7 +175,7 @@
                     </div>
                 </div>
 
-                <div class="px-5 py-3 border-t border-slate-100 grid md:grid-cols-3 gap-3 text-[11px] bg-slate-50/40">
+                <div class="px-5 py-3 border-t border-slate-100 grid md:grid-cols-4 gap-3 text-[11px] bg-slate-50/40">
                     <div>
                         <p class="font-bold text-slate-500 uppercase tracking-wider text-[10px] mb-1.5">Permission Aktif</p>
                         <div class="flex flex-wrap gap-1">
@@ -197,6 +206,17 @@
                             </template>
                             <template x-for="wh in uniqueById(role.warehouses || [])" :key="wh.id">
                                 <span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-900 border border-emerald-200/80 font-mono text-[10px]" x-text="wh.code"></span>
+                            </template>
+                        </div>
+                    </div>
+                    <div>
+                        <p class="font-bold text-slate-500 uppercase tracking-wider text-[10px] mb-1.5">Lini / WIP Tertaut</p>
+                        <div class="flex flex-wrap gap-1">
+                            <template x-if="!(role.work_centers && role.work_centers.length)">
+                                <span class="text-slate-400 italic">Belum ada mapping lini WIP.</span>
+                            </template>
+                            <template x-for="wc in uniqueById(role.work_centers || [])" :key="wc.id">
+                                <span class="px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200/80 font-mono text-[10px]" x-text="wc.can_record_wip ? `${wc.code} (WIP)` : wc.code"></span>
                             </template>
                         </div>
                     </div>
@@ -294,13 +314,12 @@
                         <input
                             type="text"
                             x-model="permModal.query"
-                            placeholder="Cari modul, menu, atau kode permission (po, pr, qc, sales_order, currencies)..."
+                            placeholder="Cari modul, menu, atau kode permission (production_wip, warehouse, qc, sales_order)..."
                             class="w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3 py-2 focus:outline-none focus:border-indigo-500"
                         >
                     </div>
                 </div>
 
-                {{-- Tab 1: Matrix Modul & Aksi --}}
                 <div x-show="permModal.tab === 'modules'" class="flex-1 min-h-0 overflow-auto overscroll-contain">
                     <table class="w-full text-left border-collapse text-xs">
                         <thead class="sticky top-0 z-10 bg-white/95 backdrop-blur text-slate-600 uppercase text-[10px] tracking-wider border-b border-slate-200">
@@ -387,7 +406,6 @@
                     </table>
                 </div>
 
-                {{-- Tab 2: Akses Menu --}}
                 <div x-show="permModal.tab === 'menus'" class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5">
                     <div class="flex items-center justify-between mb-3 text-xs">
                         <p class="text-slate-500">Kontrol visibilitas menu pada sidebar navigasi.</p>
@@ -548,6 +566,72 @@
             </div>
         </div>
     </template>
+
+    {{-- Modal Tautkan Role ke Work Center / Lini WIP --}}
+    <template x-teleport="body">
+        <div x-cloak x-show="workCenterModal.open" @keydown.escape.window="workCenterModal.open = false" class="inv-modal-backdrop flex items-center justify-center p-4 overflow-y-auto overscroll-contain">
+            <div @click.outside="workCenterModal.open = false" class="bg-white rounded-2xl max-w-xl w-full max-h-[88dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+                <div class="px-6 py-4 bg-slate-950 text-white flex items-center justify-between shrink-0">
+                    <div>
+                        <h3 class="text-sm font-bold" x-text="`Mapping Lini / WIP · ${workCenterModal.roleCode}`"></h3>
+                        <p class="text-[11px] text-slate-400">Menentukan lini yang tampil di /production/wip dan hak Input WIP per lini.</p>
+                    </div>
+                    <button type="button" @click="workCenterModal.open = false" class="text-slate-400 hover:text-white text-xs">✕</button>
+                </div>
+
+                <div class="px-5 py-3 border-b border-slate-100 bg-slate-50 shrink-0 flex items-center gap-2 text-xs">
+                    <input type="text" x-model="workCenterModal.query" placeholder="Cari kode atau nama work center..." class="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 focus:outline-none focus:border-amber-500">
+                    <button type="button" @click="setAllWorkCenters(true)" class="px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 font-semibold text-slate-700">Pilih Semua</button>
+                    <button type="button" @click="workCenterModal.selectedIds = []; workCenterModal.recordIds = []" class="px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 font-semibold text-slate-600">Kosongkan</button>
+                </div>
+
+                <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 space-y-1.5 text-xs">
+                    <template x-if="filteredWorkCenters.length === 0">
+                        <p class="py-6 text-center text-slate-400">Tidak ada work center aktif yang tersedia.</p>
+                    </template>
+                    <template x-for="wc in filteredWorkCenters" :key="wc.id">
+                        <div
+                            class="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border transition"
+                            :class="workCenterModal.selectedIds.includes(Number(wc.id))
+                                ? 'border-amber-300 bg-amber-50/70 text-slate-900'
+                                : 'border-slate-200/80 bg-white text-slate-700'"
+                        >
+                            <label class="flex items-center gap-3 min-w-0 cursor-pointer flex-1">
+                                <input
+                                    type="checkbox"
+                                    :checked="workCenterModal.selectedIds.includes(Number(wc.id))"
+                                    @change="toggleWorkCenter(wc.id)"
+                                    class="h-4 w-4 rounded border-slate-300 text-amber-600 shrink-0"
+                                >
+                                <div class="min-w-0">
+                                    <p class="font-mono font-bold text-slate-900" x-text="wc.code"></p>
+                                    <p class="text-[11px] text-slate-500 truncate" x-text="wc.name"></p>
+                                </div>
+                            </label>
+                            <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 shrink-0 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    :disabled="!workCenterModal.selectedIds.includes(Number(wc.id))"
+                                    :checked="workCenterModal.recordIds.includes(Number(wc.id))"
+                                    @change="toggleWorkCenterRecord(wc.id)"
+                                    class="h-4 w-4 rounded border-slate-300 text-emerald-600 disabled:opacity-40"
+                                >
+                                <span>Input WIP</span>
+                            </label>
+                        </div>
+                    </template>
+                </div>
+
+                <div class="px-5 py-3.5 border-t border-slate-100 bg-white flex items-center justify-between text-xs shrink-0">
+                    <span class="font-semibold text-slate-600 tabular-nums" x-text="`${workCenterModal.selectedIds.length} lini dipilih · ${workCenterModal.recordIds.length} input WIP`"></span>
+                    <div class="flex gap-2">
+                        <button type="button" @click="workCenterModal.open = false" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold">Batal</button>
+                        <button type="button" :disabled="workCenterModal.saving" @click="saveWorkCenters()" class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-semibold disabled:opacity-60" x-text="workCenterModal.saving ? 'Menyimpan...' : 'Simpan Lini WIP'"></button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </template>
     @endif
 </div>
 
@@ -559,6 +643,9 @@
             'menu.pr.view',
             'menu.po.view',
             'menu.ppic.view',
+            'menu.production_wip.view',
+            'menu.warehouse.view',
+            'menu.warehouse_stocks.view',
             'menu.qc.view',
             'menu.master.view',
             'menu.departments.view',
@@ -577,6 +664,9 @@
             pr: 'Purchase Requisition',
             po: 'Purchase Order & GRN',
             ppic: 'PPIC & Produksi',
+            production_wip: 'WIP per Line',
+            warehouse: 'Gudang & Material Issue',
+            warehouse_stocks: 'Stok Gudang & BC',
             qc: 'Quality Control',
             departments: 'Departemen & Level',
             employees: 'Karyawan',
@@ -607,6 +697,7 @@
             permissions: uniqueById(cfg.permissions || []),
             departments: uniqueById(cfg.departments || []),
             warehouses: uniqueById(cfg.warehouses || []),
+            workCenters: uniqueById(cfg.workCenters || []),
             linkedLevelsCount: cfg.linkedLevelsCount || 0,
             csrfToken: cfg.csrfToken,
             canCreate: Boolean(cfg.canCreate),
@@ -628,6 +719,7 @@
             },
             levelLinkModal: { open: false, saving: false, roleId: null, roleCode: '', query: '', selectedIds: [] },
             warehouseModal: { open: false, saving: false, roleId: null, roleCode: '', query: '', selectedIds: [] },
+            workCenterModal: { open: false, saving: false, roleId: null, roleCode: '', query: '', selectedIds: [], recordIds: [] },
             init() {
                 const shell = document.body._x_dataStack?.[0];
                 if (cfg.flashToast && shell?.notify) {
@@ -640,6 +732,7 @@
                         || this.permModal.open
                         || this.levelLinkModal.open
                         || this.warehouseModal.open
+                        || this.workCenterModal.open
                     );
                     window.dispatchEvent(new CustomEvent('inv-modal-toggle', { detail: { open: anyOpen } }));
                 };
@@ -647,6 +740,7 @@
                 this.$watch('permModal.open', syncLock);
                 this.$watch('levelLinkModal.open', syncLock);
                 this.$watch('warehouseModal.open', syncLock);
+                this.$watch('workCenterModal.open', syncLock);
             },
             get filteredRoles() {
                 const q = this.search.trim().toLowerCase();
@@ -656,6 +750,7 @@
                     || (r.permissions || []).some(p => (p.code || '').toLowerCase().includes(q))
                     || (r.job_levels || []).some(l => [l.code, l.name, l.department?.code].some(v => (v || '').toLowerCase().includes(q)))
                     || (r.warehouses || []).some(w => [w.code, w.name].some(v => (v || '').toLowerCase().includes(q)))
+                    || (r.work_centers || []).some(wc => [wc.code, wc.name].some(v => (v || '').toLowerCase().includes(q)))
                 );
             },
             isMenuPermission(p) {
@@ -1044,6 +1139,92 @@
                     document.body._x_dataStack?.[0]?.notify?.('Gagal', e.message);
                 } finally {
                     this.warehouseModal.saving = false;
+                }
+            },
+            get filteredWorkCenters() {
+                const q = this.workCenterModal.query.trim().toLowerCase();
+                if (!q) return this.workCenters;
+                return this.workCenters.filter(wc => [wc.code, wc.name].some(v => (v || '').toLowerCase().includes(q)));
+            },
+            openWorkCenterModal(role) {
+                if (!this.canUpdate) return;
+                const assigned = uniqueById(role.work_centers || []);
+                this.workCenterModal = {
+                    open: true,
+                    saving: false,
+                    roleId: Number(role.id),
+                    roleCode: role.code,
+                    query: '',
+                    selectedIds: assigned.map(wc => Number(wc.id)),
+                    recordIds: assigned.filter(wc => Boolean(wc.can_record_wip)).map(wc => Number(wc.id)),
+                };
+            },
+            toggleWorkCenter(id) {
+                const num = Number(id);
+                const next = new Set(this.workCenterModal.selectedIds);
+                const rec = new Set(this.workCenterModal.recordIds);
+                if (next.has(num)) {
+                    next.delete(num);
+                    rec.delete(num);
+                } else {
+                    next.add(num);
+                    rec.add(num);
+                }
+                this.workCenterModal.selectedIds = Array.from(next);
+                this.workCenterModal.recordIds = Array.from(rec);
+            },
+            toggleWorkCenterRecord(id) {
+                const num = Number(id);
+                if (!this.workCenterModal.selectedIds.includes(num)) return;
+                const rec = new Set(this.workCenterModal.recordIds);
+                if (rec.has(num)) {
+                    rec.delete(num);
+                } else {
+                    rec.add(num);
+                }
+                this.workCenterModal.recordIds = Array.from(rec);
+            },
+            setAllWorkCenters(checked) {
+                if (!checked) {
+                    this.workCenterModal.selectedIds = [];
+                    this.workCenterModal.recordIds = [];
+                    return;
+                }
+                const allIds = uniqueIds(this.workCenters.map(wc => wc.id));
+                this.workCenterModal.selectedIds = allIds;
+                this.workCenterModal.recordIds = allIds;
+            },
+            async saveWorkCenters() {
+                this.workCenterModal.saving = true;
+                try {
+                    const cleanIds = uniqueIds(this.workCenterModal.selectedIds);
+                    const cleanRecordIds = uniqueIds(this.workCenterModal.recordIds).filter(id => cleanIds.includes(id));
+                    this.workCenterModal.selectedIds = cleanIds;
+                    this.workCenterModal.recordIds = cleanRecordIds;
+
+                    const url = this.urls.workCenterSyncTemplate.replace('__ROLE__', String(this.workCenterModal.roleId));
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrfToken },
+                        body: JSON.stringify({
+                            work_center_ids: cleanIds,
+                            can_record_wip_ids: cleanRecordIds,
+                        }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.message || 'Gagal menyimpan mapping lini WIP.');
+                    if (Array.isArray(data.roles)) {
+                        this.roles = data.roles;
+                    } else if (data.role) {
+                        data.role.work_centers = uniqueById(data.role.work_centers || []);
+                        this.roles = this.roles.map(r => Number(r.id) === Number(data.role.id) ? data.role : r);
+                    }
+                    document.body._x_dataStack?.[0]?.notify?.('Berhasil', data.message);
+                    this.workCenterModal.open = false;
+                } catch (e) {
+                    document.body._x_dataStack?.[0]?.notify?.('Gagal', e.message);
+                } finally {
+                    this.workCenterModal.saving = false;
                 }
             },
         };

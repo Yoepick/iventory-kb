@@ -26,6 +26,9 @@
         $lineWipFeedUrl = \Illuminate\Support\Facades\Route::has('production.wip.feed')
             ? route('production.wip.feed', [], false)
             : '';
+        $qcFeedUrl = \Illuminate\Support\Facades\Route::has('qc.inspections.feed')
+            ? route('qc.inspections.feed', [], false)
+            : '';
         $logoutUrl = \Illuminate\Support\Facades\Route::has('logout')
             ? route('logout')
             : '#';
@@ -80,10 +83,12 @@
         markReadBaseUrl: @js($markReadBaseUrl),
         markAllReadUrl: @js($markAllReadUrl),
         lineWipFeedUrl: @js($lineWipFeedUrl),
+        qcFeedUrl: @js($qcFeedUrl),
         initialUnread: {{ (int) ($unreadNotificationsCount ?? 0) }},
         initialItems: @js($headerNotifications ?? []),
         initialApprovalCount: {{ (int) ($pendingApprovalCount ?? (($pendingSoCount ?? 0) + ($pendingPrCount ?? 0))) }},
         initialActiveWoCount: {{ (int) ($activeWoCount ?? 0) }},
+        initialPendingQcCount: {{ (int) ($pendingQcCount ?? 0) }},
         flashToast: @js(session('toast')),
         pollIntervalMs: 5000,
     })"
@@ -137,6 +142,7 @@
             'work_centers'     => 'work_center',
             'qc_parameter'     => 'qc_parameters',
             'qc_parameters'    => 'qc_parameter',
+            'qc'               => 'qc',
             'warehouse'        => 'warehouses',
             'warehouses'       => 'warehouse',
             'warehouse_stock'  => 'warehouse_stocks',
@@ -169,6 +175,7 @@
                     if (isset($moduleAliases[$mod])) {
                         $candidates[] = "menu.{$moduleAliases[$mod]}.{$act}";
                     }
+                    $candidates[] = "{$mod}.{$act}";
                     $candidates[] = "{$mod}.all";
                     if (isset($moduleAliases[$mod])) {
                         $candidates[] = "{$moduleAliases[$mod]}.all";
@@ -209,7 +216,7 @@
             || $canPerm('production.wip.view')
             || $canPerm('production.wip.record')
             || $canMenuWorkOrders;
-        $canMenuQc             = $canPerm('menu.qc.view') || $canPerm('qc.view');
+        $canMenuQc             = $canPerm('menu.qc.view') || $canPerm('qc.view') || $canPerm('qc.inspect');
         $canMenuWarehouseStock = $canPerm('menu.warehouse_stocks.view') || $canPerm('warehouse_stocks.view');
         $canMenuMaterialIssue  = $canPerm('menu.warehouse.view')
             || $canPerm('warehouse.material_issue.view')
@@ -264,6 +271,12 @@
             'master/customers*',
             'master/suppliers*',
             'master/warehouses*'
+        );
+
+        $pendingQcCount = $pendingQcCount ?? (
+            ($canMenuQc && \Illuminate\Support\Facades\Schema::hasTable('qc_inspections'))
+                ? \App\Models\QcInspection::whereIn('status', ['PENDING', 'HOLD'])->count()
+                : 0
         );
     @endphp
 
@@ -367,7 +380,7 @@
                     <button
                         type="button"
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
-                        title="Marketing & SO"
+                        title="Marketing &amp; SO"
                         class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
                     >
                         <span class="flex items-center gap-3">
@@ -521,8 +534,8 @@
                         <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
                             <span
                                 x-cloak
-                                x-show="activeWoCount > 0"
-                                x-text="activeWoCount > 99 ? '99+' : activeWoCount"
+                                x-show="(activeWoCount + pendingQcCount) > 0"
+                                x-text="(activeWoCount + pendingQcCount) > 99 ? '99+' : (activeWoCount + pendingQcCount)"
                                 class="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-fuchsia-500/20 text-fuchsia-300"
                             ></span>
                             <svg class="w-4 h-4 transition-transform duration-200" :class="open && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -562,7 +575,24 @@
                         @if (! $canMenuWorkOrders && ! $canMenuLineWip)
                             <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Work Order &amp; WIP</span>
                         @endif
-                        @if ($canMenuQc)
+                        @if ($canMenuQc && \Illuminate\Support\Facades\Route::has('qc.inspections.index'))
+                            <a
+                                href="{{ route('qc.inspections.index') }}"
+                                title="Quality Control (QC)"
+                                class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('qc.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="flex items-center gap-2 min-w-0">
+                                    <span class="text-emerald-400 text-xs">✓</span>
+                                    <span class="truncate">Quality Control</span>
+                                </span>
+                                <span
+                                    x-cloak
+                                    x-show="pendingQcCount > 0"
+                                    x-text="pendingQcCount > 99 ? '99+' : pendingQcCount"
+                                    class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-emerald-500/20 text-emerald-300 shrink-0"
+                                ></span>
+                            </a>
+                        @elseif ($canMenuQc)
                             <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">QC &amp; Reject/Scrap</span>
                         @endif
                         @if ($canMenuPpic)
@@ -854,9 +884,11 @@
                 markReadBaseUrl: (config.markReadBaseUrl || '').replace(/\/+$/, ''),
                 markAllReadUrl: config.markAllReadUrl || '',
                 lineWipFeedUrl: config.lineWipFeedUrl || '',
+                qcFeedUrl: config.qcFeedUrl || '',
                 unreadCount: Number(config.initialUnread || 0),
                 approvalCount: Number(config.initialApprovalCount || 0),
                 activeWoCount: Number(config.initialActiveWoCount || 0),
+                pendingQcCount: Number(config.initialPendingQcCount || 0),
                 notifications: Array.isArray(config.initialItems) ? config.initialItems : [],
                 toast: { show: false, title: '', message: '', severity: 'info' },
                 pollIntervalMs: config.pollIntervalMs || 5000,
@@ -899,6 +931,7 @@
                     window.addEventListener('inv-alerts-refresh', () => {
                         this.pollNotifications({ force: true });
                         this.pollLineWipCount();
+                        this.pollQcCount();
                         this._broadcastChannel?.postMessage({ type: 'refresh' });
                     });
                     if ('BroadcastChannel' in window) {
@@ -907,6 +940,7 @@
                             if (event.data?.type === 'refresh') {
                                 this.pollNotifications({ force: true });
                                 this.pollLineWipCount();
+                                this.pollQcCount();
                             }
                         };
                     }
@@ -915,12 +949,14 @@
                         else {
                             this.pollNotifications({ force: true });
                             this.pollLineWipCount();
+                            this.pollQcCount();
                             this.startPolling();
                         }
                     });
                     window.addEventListener('online', () => {
                         this.pollNotifications({ force: true });
                         this.pollLineWipCount();
+                        this.pollQcCount();
                     });
                     window.addEventListener('beforeunload', () => { this.stopPolling(); this._broadcastChannel?.close(); });
                     if (this.unreadUrl) {
@@ -929,16 +965,20 @@
                     if (this.lineWipFeedUrl) {
                         this.pollLineWipCount();
                     }
-                    if (this.unreadUrl || this.lineWipFeedUrl) {
+                    if (this.qcFeedUrl) {
+                        this.pollQcCount();
+                    }
+                    if (this.unreadUrl || this.lineWipFeedUrl || this.qcFeedUrl) {
                         this.startPolling();
                     }
                 },
                 startPolling() {
                     this.stopPolling();
-                    if ((!this.unreadUrl && !this.lineWipFeedUrl) || document.hidden) return;
+                    if ((!this.unreadUrl && !this.lineWipFeedUrl && !this.qcFeedUrl) || document.hidden) return;
                     this.pollTimer = setInterval(() => {
                         if (this.unreadUrl) this.pollNotifications();
                         if (this.lineWipFeedUrl) this.pollLineWipCount();
+                        if (this.qcFeedUrl) this.pollQcCount();
                     }, this.pollIntervalMs);
                 },
                 stopPolling() {
@@ -982,6 +1022,23 @@
                         }
                     } catch (_) {}
                 },
+                async pollQcCount() {
+                    if (!this.qcFeedUrl || document.hidden) return;
+                    try {
+                        const sep = this.qcFeedUrl.includes('?') ? '&' : '?';
+                        const res = await fetch(`${this.qcFeedUrl}${sep}_t=${Date.now()}`, {
+                            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                            credentials: 'same-origin',
+                            cache: 'no-store',
+                        });
+                        if (!res.ok) return;
+                        const data = await res.json();
+                        const count = data.pending_qc_count ?? data.queue_count;
+                        if (typeof count === 'number') {
+                            this.pendingQcCount = count;
+                        }
+                    } catch (_) {}
+                },
                 async pollNotifications({ force = false } = {}) {
                     if (!this.unreadUrl || this._inFlight) return;
                     if (!force && document.hidden) return;
@@ -1003,6 +1060,7 @@
                         const computedUnread = data.unread_count ?? data.unreadCount ?? data.count;
                         this.unreadCount = computedUnread !== undefined ? Number(computedUnread) : items.filter((n) => !n.read_at).length;
                         if (data.pending_approval_count !== undefined) this.approvalCount = Number(data.pending_approval_count);
+                        if (typeof data.pending_qc_count === 'number') this.pendingQcCount = data.pending_qc_count;
                         this.notifications = items;
                         const toasts = Array.isArray(data.toasts) ? data.toasts : [];
                         const unseenToast = toasts.find((t) => {

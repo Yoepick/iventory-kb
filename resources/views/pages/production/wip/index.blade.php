@@ -5,7 +5,11 @@
 @section('page_subtitle', 'Workspace harian per Work Center / Line · Shift · Scrap · Monitoring Material')
 
 @section('content')
-<div class="space-y-5">
+@php
+    $formLines = isset($recordableLines) ? $recordableLines : $lines;
+    $defaultWcId = $selectedLineId ?: (int) ($formLines->first()?->id ?? ($selectedWo->work_center_id ?? 0));
+@endphp
+<div class="space-y-5" x-data="{ submittingWip: false }">
     @if (is_array($allowedWcIds) && count($allowedWcIds) === 0)
         <div class="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
             Role Anda belum memiliki mapping di <code>role_work_centers</code>. Hubungi <strong>SUPER_ADMIN</strong> untuk menugaskan line produksi.
@@ -109,7 +113,7 @@
                     class="rounded-2xl bg-white border shadow-sm p-4 space-y-3"
                     x-data="{
                         opId: '',
-                        wcId: '{{ $selectedLineId ?: (int) ($selectedWo->work_center_id ?? 0) }}',
+                        wcId: '{{ $defaultWcId }}',
                         onOpChange(e) {
                             const wc = e.target.selectedOptions?.[0]?.dataset?.wc;
                             if (wc) this.wcId = wc;
@@ -127,8 +131,13 @@
                         </div>
                     </div>
 
-                    @if ($canRecord)
-                        <form method="POST" action="{{ route('production.wip.store', $selectedWo->id) }}" class="space-y-2.5 text-xs">
+                    @if ($canRecord && $formLines->isNotEmpty())
+                        <form
+                            method="POST"
+                            action="{{ route('production.wip.store', $selectedWo->id) }}"
+                            @submit="submittingWip = true"
+                            class="space-y-2.5 text-xs"
+                        >
                             @csrf
                             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
                                 <select name="operation_id" x-model="opId" @change="onOpChange($event)" class="rounded-xl border border-slate-300 px-3 py-2 bg-white">
@@ -138,26 +147,36 @@
                                     @endforeach
                                 </select>
                                 <select name="work_center_id" x-model="wcId" required class="rounded-xl border border-slate-300 px-3 py-2 bg-white">
-                                    @foreach($lines as $line)
+                                    @foreach($formLines as $line)
                                         <option value="{{ $line->id }}">{{ $line->code }} — {{ $line->name }}</option>
                                     @endforeach
                                 </select>
                                 <select name="shift" class="rounded-xl border border-slate-300 px-3 py-2 bg-white">
-                                    <option value="SHIFT_1">Shift 1</option>
-                                    <option value="SHIFT_2">Shift 2</option>
-                                    <option value="SHIFT_3">Shift 3</option>
+                                    <option value="SHIFT_1" @selected(old('shift') === 'SHIFT_1')>Shift 1</option>
+                                    <option value="SHIFT_2" @selected(old('shift') === 'SHIFT_2')>Shift 2</option>
+                                    <option value="SHIFT_3" @selected(old('shift') === 'SHIFT_3')>Shift 3</option>
                                 </select>
                             </div>
                             <div class="grid grid-cols-3 gap-2">
-                                <input type="number" step="0.0001" min="0" name="qty_in" placeholder="Qty In" required class="rounded-xl border border-slate-300 px-3 py-2">
-                                <input type="number" step="0.0001" min="0" name="qty_good" placeholder="Qty Good" required class="rounded-xl border border-slate-300 px-3 py-2">
-                                <input type="number" step="0.0001" min="0" name="qty_scrap" placeholder="Scrap" class="rounded-xl border border-slate-300 px-3 py-2">
+                                <input type="number" step="0.0001" min="0" name="qty_in" value="{{ old('qty_in') }}" placeholder="Qty In" required class="rounded-xl border border-slate-300 px-3 py-2">
+                                <input type="number" step="0.0001" min="0" name="qty_good" value="{{ old('qty_good') }}" placeholder="Qty Good" required class="rounded-xl border border-slate-300 px-3 py-2">
+                                <input type="number" step="0.0001" min="0" name="qty_scrap" value="{{ old('qty_scrap') }}" placeholder="Scrap" class="rounded-xl border border-slate-300 px-3 py-2">
                             </div>
                             <div class="flex gap-2">
-                                <input type="text" name="notes" placeholder="Catatan lini / shift..." class="flex-1 rounded-xl border border-slate-300 px-3 py-2">
-                                <button type="submit" class="px-4 py-2 rounded-xl bg-slate-950 text-white font-semibold hover:bg-slate-800">Simpan WIP</button>
+                                <input type="text" name="notes" value="{{ old('notes') }}" placeholder="Catatan lini / shift..." class="flex-1 rounded-xl border border-slate-300 px-3 py-2">
+                                <button
+                                    type="submit"
+                                    :disabled="submittingWip"
+                                    class="px-4 py-2 rounded-xl bg-slate-950 text-white font-semibold hover:bg-slate-800 disabled:opacity-60"
+                                >
+                                    <span x-text="submittingWip ? 'Menyimpan...' : 'Simpan WIP'"></span>
+                                </button>
                             </div>
                         </form>
+                    @else
+                        <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                            Mode <strong>Read-Only</strong> untuk line ini. Aktifkan centang <strong>Input WIP</strong> di Hak Akses Role → Lini / WIP jika perlu mencatat log.
+                        </div>
                     @endif
 
                     <div class="divide-y divide-slate-100 max-h-60 overflow-y-auto text-xs pt-2">
@@ -188,4 +207,15 @@
         </div>
     </div>
 </div>
+
+@if (session('toast'))
+@push('scripts')
+<script>
+    window.addEventListener('DOMContentLoaded', () => {
+        window.dispatchEvent(new CustomEvent('inv-alerts-refresh'));
+    });
+</script>
+@endpush
+@endif
 @endsection
+

@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\Schema;
 
 class UserAlertService
 {
+    private const ALLOWED_SEVERITIES = ['info', 'success', 'warning', 'danger'];
+
     public function notifyEmployee(
         int $employeeId,
         string $module,
@@ -28,6 +30,14 @@ class UserAlertService
         $columns = Schema::getColumnListing('user_alerts');
         $hasCol = fn (string $col): bool => in_array($col, $columns, true);
 
+        $normalizedSeverity = strtolower(trim($severity));
+        if ($normalizedSeverity === 'error') {
+            $normalizedSeverity = 'danger';
+        }
+        if (! in_array($normalizedSeverity, self::ALLOWED_SEVERITIES, true)) {
+            $normalizedSeverity = 'info';
+        }
+
         $candidate = [
             'recipient_employee_id'   => $employeeId,
             'recipient_role_code'     => null,
@@ -36,7 +46,7 @@ class UserAlertService
             'event_type'              => $eventType,
             'title'                   => $title,
             'message'                 => $message,
-            'severity'                => in_array($severity, ['info', 'success', 'warning', 'danger'], true) ? $severity : 'info',
+            'severity'                => $normalizedSeverity,
             'action_url'              => $actionUrl,
             'dedupe_key'              => $dedupeKey,
             'meta_json'               => empty($meta) ? null : json_encode($meta),
@@ -51,6 +61,8 @@ class UserAlertService
         try {
             if ($dedupeKey && $hasCol('recipient_employee_id') && $hasCol('dedupe_key')) {
                 $updateCols = array_values(array_intersect([
+                    'module',
+                    'event_type',
                     'title',
                     'message',
                     'severity',
@@ -66,6 +78,7 @@ class UserAlertService
                     ['recipient_employee_id', 'dedupe_key'],
                     $updateCols
                 );
+
                 return;
             }
 
@@ -105,7 +118,7 @@ class UserAlertService
             $activeEmployeesQuery->where('is_active', true);
         }
 
-        // 1. Cek via Eloquent (hanya select kolom ringan + chunk agar aman untuk data besar)
+        // 1. Cek via Eloquent (jobLevel -> roles -> permissions)
         $activeEmployeesQuery
             ->select(['id', 'job_level_id'])
             ->with(['jobLevel:id', 'jobLevel.roles:id,code', 'jobLevel.roles.permissions:id,code'])
@@ -162,7 +175,12 @@ class UserAlertService
 
         // 3. Fallback via pivot employee_role / role_employee jika ada
         foreach (['employee_role', 'role_employee'] as $pivot) {
-            if (Schema::hasTable($pivot) && Schema::hasTable('role_permission') && Schema::hasTable('permissions') && ! empty($codes)) {
+            if (
+                Schema::hasTable($pivot)
+                && Schema::hasTable('role_permission')
+                && Schema::hasTable('permissions')
+                && ! empty($codes)
+            ) {
                 $q = DB::table('employees as e')
                     ->join("{$pivot} as er", 'er.employee_id', '=', 'e.id')
                     ->join('role_permission as rp', 'rp.role_id', '=', 'er.role_id')
@@ -201,8 +219,18 @@ class UserAlertService
     private function expandPermissionCodes(array $codes): array
     {
         $aliases = [
-            'sales_order'  => 'sales_orders',
-            'sales_orders' => 'sales_order',
+            'sales_order'      => 'sales_orders',
+            'sales_orders'     => 'sales_order',
+            'qc_parameter'     => 'qc_parameters',
+            'qc_parameters'    => 'qc_parameter',
+            'qc'               => 'qc',
+            'warehouse'        => 'warehouses',
+            'warehouses'       => 'warehouse',
+            'warehouse_stock'  => 'warehouse_stocks',
+            'warehouse_stocks' => 'warehouse_stock',
+            'work_center'      => 'work_centers',
+            'work_centers'     => 'work_center',
+            'production_wip'   => 'production_wip',
         ];
 
         $expanded = [];
@@ -211,13 +239,35 @@ class UserAlertService
             if ($c === '') {
                 continue;
             }
-            $expanded[] = $c;
-            $expanded[] = str_replace('-', '_', $c);
 
-            if (str_contains($c, '.')) {
-                [$prefix, $rest] = explode('.', $c, 2);
-                if (isset($aliases[$prefix])) {
-                    $expanded[] = "{$aliases[$prefix]}.{$rest}";
+            $normalized = str_replace('-', '_', $c);
+            $expanded[] = $c;
+            $expanded[] = $normalized;
+
+            if (str_contains($normalized, '.')) {
+                [$prefix, $rest] = explode('.', $normalized, 2);
+
+                if ($prefix === 'menu' && str_contains($rest, '.')) {
+                    [$mod, $act] = explode('.', $rest, 2);
+                    $expanded[] = "{$mod}.{$act}";
+                    $expanded[] = "{$mod}.all";
+
+                    if (isset($aliases[$mod])) {
+                        $alt = $aliases[$mod];
+                        $expanded[] = "menu.{$alt}.{$act}";
+                        $expanded[] = "{$alt}.{$act}";
+                        $expanded[] = "{$alt}.all";
+                    }
+                } else {
+                    $expanded[] = "menu.{$prefix}.view";
+                    $expanded[] = "{$prefix}.all";
+
+                    if (isset($aliases[$prefix])) {
+                        $alt = $aliases[$prefix];
+                        $expanded[] = "{$alt}.{$rest}";
+                        $expanded[] = "{$alt}.all";
+                        $expanded[] = "menu.{$alt}.view";
+                    }
                 }
             }
         }

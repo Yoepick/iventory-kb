@@ -12,6 +12,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
@@ -117,7 +118,6 @@ class LineWipController extends Controller
             }
         }
 
-        // Jika belum ada mapping khusus di role_work_centers, cek apakah role PPIC/manajemen
         $roleCodes = collect($emp->jobLevel?->roles ?? [])
             ->map(fn ($r) => strtoupper((string) ($r->code ?? '')));
 
@@ -128,12 +128,84 @@ class LineWipController extends Controller
         return [];
     }
 
+    /**
+     * Line yang boleh di-input WIP oleh role user.
+     * null = semua line (unrestricted)
+     *
+     * @return array<int, int>|null
+     */
+    private function recordableWorkCenterIds(?Employee $emp): ?array
+    {
+        if ($this->isSuperAdmin($emp)) {
+            return null;
+        }
+        if (! $emp) {
+            return [];
+        }
+
+        $emp->loadMissing('jobLevel.roles');
+        $roleIds = collect($emp->jobLevel?->roles ?? [])
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->filter()
+            ->unique()
+            ->values();
+
+        if ($roleIds->isNotEmpty() && Schema::hasTable('role_work_centers')) {
+            $hasMapping = DB::table('role_work_centers')
+                ->whereIn('role_id', $roleIds)
+                ->exists();
+
+            if ($hasMapping) {
+                $query = DB::table('role_work_centers')->whereIn('role_id', $roleIds);
+                if (Schema::hasColumn('role_work_centers', 'can_record_wip')) {
+                    $query->where('can_record_wip', 1);
+                }
+
+                return $query
+                    ->pluck('work_center_id')
+                    ->map(fn ($id) => (int) $id)
+                    ->unique()
+                    ->values()
+                    ->all();
+            }
+        }
+
+        $roleCodes = collect($emp->jobLevel?->roles ?? [])
+            ->map(fn ($r) => strtoupper((string) ($r->code ?? '')));
+
+        if ($roleCodes->intersect(['PPIC_MANAGER', 'PROD_MANAGER', 'PLANT_MANAGER'])->isNotEmpty()) {
+            return null;
+        }
+
+        return $this->canAccess('record') ? null : [];
+    }
+
+    private function canRecordOnLine(?Employee $emp, int $workCenterId, ?array $recordableWcIds = null): bool
+    {
+        if ($this->isSuperAdmin($emp)) {
+            return true;
+        }
+
+        $allowed = $recordableWcIds ?? $this->recordableWorkCenterIds($emp);
+        if ($allowed === null) {
+            return $this->canAccess('record');
+        }
+
+        if ($workCenterId <= 0) {
+            return count($allowed) > 0;
+        }
+
+        return in_array($workCenterId, $allowed, true);
+    }
+
     public function index(Request $request): View
     {
         abort_unless($this->canAccess('view'), 403, 'Anda tidak memiliki akses ke WIP per Line.');
 
         $emp = $this->currentEmployee();
         $allowedWcIds = $this->allowedWorkCenterIds($emp);
+        $recordableWcIds = $this->recordableWorkCenterIds($emp);
 
         $lines = Schema::hasTable('work_centers')
             ? DB::table('work_centers')
@@ -254,10 +326,20 @@ class LineWipController extends Controller
                 ->first()
             : (object) ['good_sum' => 0, 'scrap_sum' => 0, 'logs_count' => 0];
 
-        $canRecord = $this->canAccess('record');
+        $recordableLines = $lines
+            ->filter(fn ($line) => $this->canRecordOnLine($emp, (int) $line->id, $recordableWcIds))
+            ->values();
+
+        $targetWcId = $selectedLineId > 0
+            ? $selectedLineId
+            : (int) ($recordableLines->first()?->id ?? ($selectedWo->work_center_id ?? 0));
+
+        $canRecord = $this->canRecordOnLine($emp, $targetWcId, $recordableWcIds);
 
         return view('pages.production.wip.index', compact(
             'lines',
+            'recordableLines',
+            'recordableWcIds',
             'selectedLineId',
             'allowedWcIds',
             'workOrders',
@@ -284,18 +366,28 @@ class LineWipController extends Controller
             ->when(is_array($allowedWcIds), fn ($q) => $q->whereIn('work_center_id', $allowedWcIds ?: [0]))
             ->count();
 
+        $pendingQcCount = Schema::hasTable('qc_inspections')
+            ? DB::table('qc_inspections as qi')
+                ->whereIn('qi.status', ['PENDING', 'HOLD'])
+                ->when(
+                    is_array($allowedWcIds) && Schema::hasColumn('qc_inspections', 'work_center_id'),
+                    fn ($q) => $q->whereIn('qi.work_center_id', $allowedWcIds ?: [0])
+                )
+                ->count()
+            : 0;
+
         return response()->json([
-            'active_wo_count' => (int) $activeWoCount,
-            'checked_at'      => now()->toIso8601String(),
+            'active_wo_count'  => (int) $activeWoCount,
+            'pending_qc_count' => (int) $pendingQcCount,
+            'checked_at'       => now()->toIso8601String(),
         ]);
     }
 
     public function store(Request $request, int $workOrderId): RedirectResponse
     {
-        abort_unless($this->canAccess('record'), 403, 'Anda tidak memiliki hak mencatat WIP.');
-
         $emp = $this->currentEmployee();
         $allowedWcIds = $this->allowedWorkCenterIds($emp);
+        $recordableWcIds = $this->recordableWorkCenterIds($emp);
 
         $data = $request->validate([
             'operation_id'   => ['nullable', 'integer', 'exists:work_order_operations,id'],
@@ -311,6 +403,23 @@ class LineWipController extends Controller
         if (is_array($allowedWcIds) && ! in_array($wcId, $allowedWcIds, true)) {
             abort(403, 'Anda tidak ditugaskan pada Work Center / Line ini.');
         }
+        if (! $this->canRecordOnLine($emp, $wcId, $recordableWcIds)) {
+            abort(403, 'Anda tidak memiliki hak Input WIP pada Work Center / Line ini.');
+        }
+
+        $woBefore = DB::table('work_orders')->where('id', $workOrderId)->first();
+        if (! $woBefore) {
+            abort(404, 'Work Order tidak ditemukan.');
+        }
+
+        $goodQty = (float) $data['qty_good'];
+        $scrapQty = (float) ($data['qty_scrap'] ?? 0);
+        $remQty = max(0.0, (float) ($woBefore->qty_planned ?? 0) - (float) ($woBefore->qty_completed ?? 0));
+        if ($remQty > 0 && $goodQty > $remQty + 0.0001) {
+            return back()
+                ->withInput()
+                ->withErrors(['qty_good' => 'Qty Good (' . number_format($goodQty, 2) . ') melebihi sisa WO (' . number_format($remQty, 2) . ').']);
+        }
 
         $shift = $data['shift'] ?? null;
         $notes = trim((string) ($data['notes'] ?? ''));
@@ -320,48 +429,121 @@ class LineWipController extends Controller
             $notes = $notes !== '' ? "[{$shift}] {$notes}" : "[{$shift}]";
         }
 
-        $this->workOrderService->recordWip(
-            workOrderId: $workOrderId,
-            workCenterId: $wcId,
-            qtyIn: (float) $data['qty_in'],
-            qtyGood: (float) $data['qty_good'],
-            qtyScrap: (float) ($data['qty_scrap'] ?? 0),
-            notes: $notes !== '' ? $notes : null,
-            actor: $emp,
-            operationId: ! empty($data['operation_id']) ? (int) $data['operation_id'] : null
-        );
+        DB::transaction(function () use ($workOrderId, $wcId, $data, $goodQty, $scrapQty, $notes, $emp, $shift, $hasShiftCol) {
+            $this->workOrderService->recordWip(
+                workOrderId: $workOrderId,
+                workCenterId: $wcId,
+                qtyIn: (float) $data['qty_in'],
+                qtyGood: $goodQty,
+                qtyScrap: $scrapQty,
+                notes: $notes !== '' ? $notes : null,
+                actor: $emp,
+                operationId: ! empty($data['operation_id']) ? (int) $data['operation_id'] : null
+            );
 
-        if ($shift && $hasShiftCol) {
-            DB::table('work_order_wip_logs')
-                ->where('work_order_id', $workOrderId)
-                ->orderByDesc('id')
-                ->limit(1)
-                ->update(['shift' => $shift]);
-        }
+            if ($shift && $hasShiftCol && Schema::hasTable('work_order_wip_logs')) {
+                DB::table('work_order_wip_logs')
+                    ->where('work_order_id', $workOrderId)
+                    ->orderByDesc('id')
+                    ->limit(1)
+                    ->update(['shift' => $shift]);
+            }
+        });
 
-        $wo = DB::table('work_orders')->where('id', $workOrderId)->first();
-        $scrapQty = (float) ($data['qty_scrap'] ?? 0);
-        $goodQty = (float) $data['qty_good'];
+        $wo = DB::table('work_orders')->where('id', $workOrderId)->first() ?? $woBefore;
         $woStatus = strtoupper((string) ($wo->status ?? ''));
+        $highScrap = $scrapQty >= max(5, $goodQty * 0.1);
+        $isDone = $woStatus === 'COMPLETED';
 
-        // Notifikasi dinamis ke PPIC/QC bila scrap tinggi atau WO selesai
-        if ($wo && ($scrapQty >= max(5, $goodQty * 0.1) || $woStatus === 'COMPLETED')) {
-            $isDone = $woStatus === 'COMPLETED';
+        if ($highScrap || $isDone) {
             $shiftLabel = $shift ?: 'SHIFT';
+            $targetUrl = route('production.wip.index', ['line_id' => $wcId, 'wo_id' => $workOrderId]);
+            $qcInspectionId = null;
+            $qcNumber = null;
+
+            if ($isDone && Schema::hasTable('qc_inspections')) {
+                $totalGood = Schema::hasTable('work_order_wip_logs')
+                    ? (int) round((float) DB::table('work_order_wip_logs')
+                        ->where('work_order_id', $workOrderId)
+                        ->sum('qty_good'))
+                    : (int) round($goodQty);
+
+                $existingQc = DB::table('qc_inspections')
+                    ->where('work_order_id', $workOrderId)
+                    ->first();
+
+                if ($existingQc) {
+                    $qcInspectionId = (int) $existingQc->id;
+                    $qcNumber = (string) $existingQc->inspection_number;
+                    if (strtoupper((string) $existingQc->status) === 'PENDING') {
+                        DB::table('qc_inspections')
+                            ->where('id', $qcInspectionId)
+                            ->update([
+                                'work_center_id' => $wcId,
+                                'qty_from_wip'   => max((int) $existingQc->qty_from_wip, $totalGood, (int) round($goodQty)),
+                                'updated_at'     => now(),
+                            ]);
+                    }
+                } else {
+                    $qcNumber = 'QC-' . now()->format('Ymd') . '-' . str_pad((string) $workOrderId, 4, '0', STR_PAD_LEFT);
+                    if (DB::table('qc_inspections')->where('inspection_number', $qcNumber)->exists()) {
+                        $qcNumber .= '-' . now()->format('His');
+                    }
+
+                    $salesOrderId = (isset($wo->sales_order_id) && Schema::hasTable('sales_orders') && DB::table('sales_orders')->where('id', $wo->sales_order_id)->exists())
+                        ? $wo->sales_order_id
+                        : null;
+
+                    $qcInspectionId = (int) DB::table('qc_inspections')->insertGetId([
+                        'inspection_number' => $qcNumber,
+                        'work_order_id'     => $workOrderId,
+                        'sales_order_id'    => $salesOrderId,
+                        'work_center_id'    => $wcId,
+                        'qty_from_wip'      => max($totalGood, (int) round($goodQty)),
+                        'qty_inspected'     => 0,
+                        'qty_pass'          => 0,
+                        'qty_reject'        => 0,
+                        'qty_hold'          => 0,
+                        'status'            => 'PENDING',
+                        'created_at'        => now(),
+                        'updated_at'        => now(),
+                    ]);
+                }
+
+                if (Route::has('qc.inspections.index')) {
+                    $targetUrl = route('qc.inspections.index', ['highlight' => $qcInspectionId]);
+                }
+            }
+
+            $permissions = $isDone
+                ? ['menu.ppic.view', 'ppic.view', 'menu.qc.view', 'qc.view', 'qc.inspect', 'menu.qc_parameters.view']
+                : ['menu.ppic.view', 'ppic.view'];
+
+            $meta = [
+                'work_order_id'      => $workOrderId,
+                'wo_number'          => $wo->wo_number ?? null,
+                'work_center_id'     => $wcId,
+                'shift'              => $shift,
+                'qty_good'           => $goodQty,
+                'qty_scrap'          => $scrapQty,
+                'qc_inspection_id'   => $qcInspectionId,
+                'inspection_number'  => $qcNumber,
+            ];
 
             $this->alerts->notifyPermissionHolders(
-                $isDone ? ['menu.ppic.view', 'menu.qc_parameters.view'] : ['menu.ppic.view'],
+                $permissions,
                 'PRODUCTION',
                 $isDone ? 'WO_COMPLETED_FOR_QC' : 'WIP_HIGH_SCRAP',
                 $isDone
-                    ? "WO Selesai (Siap QC): {$wo->wo_number}"
+                    ? "WO Selesai (Antrean QC): {$wo->wo_number}"
                     : "Alert Scrap Tinggi: {$wo->wo_number}",
                 $isDone
-                    ? "Output final tercapai pada line WC-{$wcId} ({$shiftLabel}). Siap diperiksa QC."
+                    ? "Output final tercapai pada line WC-{$wcId} ({$shiftLabel}). Masuk antrean QC ({$qcNumber}) sebelum FG putaway."
                     : "Scrap tercatat {$scrapQty} (Good {$goodQty}) pada WC-{$wcId} ({$shiftLabel}).",
                 $isDone ? 'success' : 'warning',
-                route('production.wip.index', ['line_id' => $wcId, 'wo_id' => $workOrderId]),
-                "line_wip:{$workOrderId}:" . now()->format('YmdHi')
+                $targetUrl,
+                'line_wip:' . ($isDone ? 'done' : 'scrap') . ":{$workOrderId}:" . now()->format('YmdHi'),
+                $meta
             );
         }
 
