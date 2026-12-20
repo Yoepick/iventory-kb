@@ -68,6 +68,7 @@ Route::middleware(['auth', 'no.back.cache'])->group(function () {
         });
 
         // Hak Akses Role
+        // Hak Akses Role
         Route::prefix('roles')->name('roles.')->middleware('permission:menu.roles.view')->group(function () {
             Route::get('/', [RoleAccessController::class, 'index'])->name('index');
             Route::post('/', [RoleAccessController::class, 'store'])->name('store');
@@ -75,6 +76,7 @@ Route::middleware(['auth', 'no.back.cache'])->group(function () {
             Route::delete('/{role}', [RoleAccessController::class, 'destroy'])->name('destroy');
             Route::post('/{role}/permissions/sync', [RoleAccessController::class, 'syncPermissions'])->name('permissions.sync');
             Route::post('/{role}/levels/sync', [RoleAccessController::class, 'syncJobLevels'])->name('levels.sync');
+            Route::post('/{role}/warehouses', [RoleAccessController::class, 'syncWarehouses'])->name('warehouses.sync');
         });
 
         // Karyawan
@@ -163,4 +165,29 @@ Route::middleware(['auth', 'no.back.cache'])->group(function () {
             Route::post('/{workOrderId}/issue-material', [\App\Http\Controllers\Ppic\WorkOrderController::class, 'issueMaterial'])->name('issue-material');
             Route::post('/{workOrderId}/wip', [\App\Http\Controllers\Ppic\WorkOrderController::class, 'recordWip'])->name('wip');
         });
+
+        Route::middleware(['auth'])->prefix('alerts')->name('alerts.')->group(function () {
+            Route::get('/', [\App\Http\Controllers\AlertCenterController::class, 'index'])->name('index');
+            Route::post('/{id}/read', [\App\Http\Controllers\AlertCenterController::class, 'markRead'])->name('read');
+            Route::post('/read-all', [\App\Http\Controllers\AlertCenterController::class, 'markAllRead'])->name('read-all');
+        });
+
+        Route::middleware(['auth'])->prefix('warehouse/material-issue')->name('warehouse.material-issue.')->group(function () {
+            Route::get('/', [\App\Http\Controllers\Warehouse\MaterialIssueController::class, 'index'])->name('index');
+            Route::post('/{workOrderId}/issue', [\App\Http\Controllers\Warehouse\MaterialIssueController::class, 'store'])->name('store');
+            Route::post('/requests/{requestId}/approve', [\App\Http\Controllers\Warehouse\MaterialIssueController::class, 'approve'])->name('approve');
+            Route::post('/requests/{requestId}/reject', [\App\Http\Controllers\Warehouse\MaterialIssueController::class, 'reject'])->name('reject');
+            Route::get('/{workOrderId}/pdf', [\App\Http\Controllers\Warehouse\MaterialIssueController::class, 'printPdf'])->name('pdf');
+            });
+
+        Route::prefix('production')->name('production.')->group(function () {
+    Route::prefix('wip')->name('wip.')->group(function () {
+        Route::get('/', [\App\Http\Controllers\Production\LineWipController::class, 'index'])
+            ->name('index');
+        Route::get('/feed', [\App\Http\Controllers\Production\LineWipController::class, 'feed'])
+            ->name('feed');
+        Route::post('/{workOrderId}/record', [\App\Http\Controllers\Production\LineWipController::class, 'store'])
+            ->name('store');
+    });
+});
 });

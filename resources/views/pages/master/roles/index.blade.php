@@ -2,7 +2,7 @@
 
 @section('title', 'Hak Akses Role')
 @section('page_title', 'Hak Akses Role')
-@section('page_subtitle', 'Model relasi Role → Departemen & Level Jabatan ← Karyawan untuk kontrol tombol View, Create, Update, Delete & Approve')
+@section('page_subtitle', 'Model relasi Role → Departemen & Level Jabatan ← Karyawan untuk kontrol tombol View, Create, Update, Delete, Approve & Gudang')
 
 @section('content')
 @php
@@ -60,6 +60,7 @@
         roles: @js($roles),
         permissions: @js($permissions),
         departments: @js($departments),
+        warehouses: @js($warehouses),
         linkedLevelsCount: @js($stats['linked_levels']),
         csrfToken: @js(csrf_token()),
         canCreate: @js($canCreateRole),
@@ -70,6 +71,7 @@
             roleUpdateBase: @js(url('/master/roles')),
             permSyncTemplate: @js(route('master.roles.permissions.sync', ['role' => '__ROLE__'])),
             levelSyncTemplate: @js(route('master.roles.levels.sync', ['role' => '__ROLE__'])),
+            warehouseSyncTemplate: @js(route('master.roles.warehouses.sync', ['role' => '__ROLE__'])),
         },
         flashToast: @js(session('toast')),
     })"
@@ -115,7 +117,7 @@
     <div class="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div class="relative w-full sm:w-72">
             <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-slate-400 text-xs">⌕</span>
-            <input type="text" x-model="search" placeholder="Cari role, permission, atau departemen..." class="w-full text-xs rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white pl-8 pr-3.5 py-2 focus:outline-none focus:border-indigo-500">
+            <input type="text" x-model="search" placeholder="Cari role, permission, departemen, atau gudang..." class="w-full text-xs rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white pl-8 pr-3.5 py-2 focus:outline-none focus:border-indigo-500">
         </div>
         @if ($canCreateRole)
             <button type="button" @click="openRoleModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 text-white text-xs font-semibold shadow-sm hover:opacity-95 transition">+ Tambah Role</button>
@@ -148,6 +150,10 @@
                                 <span>Departemen / Level</span>
                                 <span class="px-1.5 rounded-full bg-cyan-700 text-white text-[10px] font-mono tabular-nums" x-text="uniqueIds((role.job_levels || []).map(l => l.id)).length"></span>
                             </button>
+                            <button type="button" @click="openWarehouseModal(role)" class="px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold transition inline-flex items-center gap-1.5">
+                                <span>Gudang</span>
+                                <span class="px-1.5 rounded-full bg-emerald-700 text-white text-[10px] font-mono tabular-nums" x-text="uniqueIds((role.warehouses || []).map(w => w.id)).length"></span>
+                            </button>
                             <button type="button" @click="openRoleModal(role)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold">Edit</button>
                         @endif
                         @if ($canDeleteRole)
@@ -160,7 +166,7 @@
                     </div>
                 </div>
 
-                <div class="px-5 py-3 border-t border-slate-100 grid md:grid-cols-2 gap-3 text-[11px] bg-slate-50/40">
+                <div class="px-5 py-3 border-t border-slate-100 grid md:grid-cols-3 gap-3 text-[11px] bg-slate-50/40">
                     <div>
                         <p class="font-bold text-slate-500 uppercase tracking-wider text-[10px] mb-1.5">Permission Aktif</p>
                         <div class="flex flex-wrap gap-1">
@@ -180,6 +186,17 @@
                             </template>
                             <template x-for="lvl in uniqueById(role.job_levels || [])" :key="lvl.id">
                                 <span class="px-2 py-0.5 rounded-md bg-cyan-50 text-cyan-900 border border-cyan-200/80 font-mono text-[10px]" x-text="`${lvl.department?.code || '-'} / ${lvl.code} (${lvl.employees_count ?? 0} emp)`"></span>
+                            </template>
+                        </div>
+                    </div>
+                    <div>
+                        <p class="font-bold text-slate-500 uppercase tracking-wider text-[10px] mb-1.5">Gudang Tertaut</p>
+                        <div class="flex flex-wrap gap-1">
+                            <template x-if="!(role.warehouses && role.warehouses.length)">
+                                <span class="text-slate-400 italic">Mengikuti warehouse_admins / belum diatur.</span>
+                            </template>
+                            <template x-for="wh in uniqueById(role.warehouses || [])" :key="wh.id">
+                                <span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-900 border border-emerald-200/80 font-mono text-[10px]" x-text="wh.code"></span>
                             </template>
                         </div>
                     </div>
@@ -473,6 +490,64 @@
             </div>
         </div>
     </template>
+
+    {{-- Modal Tautkan Role ke Gudang --}}
+    <template x-teleport="body">
+        <div x-cloak x-show="warehouseModal.open" @keydown.escape.window="warehouseModal.open = false" class="inv-modal-backdrop flex items-center justify-center p-4 overflow-y-auto overscroll-contain">
+            <div @click.outside="warehouseModal.open = false" class="bg-white rounded-2xl max-w-xl w-full max-h-[88dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+                <div class="px-6 py-4 bg-slate-950 text-white flex items-center justify-between shrink-0">
+                    <div>
+                        <h3 class="text-sm font-bold" x-text="`Akses Gudang · ${warehouseModal.roleCode}`"></h3>
+                        <p class="text-[11px] text-slate-400">Pilih 1 atau lebih gudang yang boleh diakses role ini (mis. WH-IT untuk Admin Gudang IT).</p>
+                    </div>
+                    <button type="button" @click="warehouseModal.open = false" class="text-slate-400 hover:text-white text-xs">✕</button>
+                </div>
+
+                <div class="px-5 py-3 border-b border-slate-100 bg-slate-50 shrink-0 flex items-center gap-2 text-xs">
+                    <input type="text" x-model="warehouseModal.query" placeholder="Cari kode atau nama gudang..." class="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 focus:outline-none focus:border-emerald-500">
+                    <button type="button" @click="setAllWarehouses(true)" class="px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 font-semibold text-slate-700">Pilih Semua</button>
+                    <button type="button" @click="warehouseModal.selectedIds = []" class="px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 font-semibold text-slate-600">Kosongkan</button>
+                </div>
+
+                <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 space-y-1.5 text-xs">
+                    <template x-for="wh in filteredWarehouses" :key="wh.id">
+                        <label
+                            class="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border cursor-pointer transition"
+                            :class="warehouseModal.selectedIds.includes(Number(wh.id))
+                                ? 'border-emerald-300 bg-emerald-50/70 text-slate-900'
+                                : 'border-slate-200/80 bg-white hover:bg-slate-50 text-slate-700'"
+                        >
+                            <div class="flex items-center gap-3 min-w-0">
+                                <input
+                                    type="checkbox"
+                                    :checked="warehouseModal.selectedIds.includes(Number(wh.id))"
+                                    @change="toggleWarehouse(wh.id)"
+                                    class="h-4 w-4 rounded border-slate-300 text-emerald-600 shrink-0"
+                                >
+                                <div class="min-w-0">
+                                    <p class="font-mono font-bold text-slate-900" x-text="wh.code"></p>
+                                    <p class="text-[11px] text-slate-500 truncate" x-text="wh.name"></p>
+                                </div>
+                            </div>
+                            <span
+                                class="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold shrink-0"
+                                :class="wh.is_mrp_included ? 'bg-cyan-100 text-cyan-800' : 'bg-slate-100 text-slate-600'"
+                                x-text="wh.is_mrp_included ? 'MRP' : 'NON-MRP'"
+                            ></span>
+                        </label>
+                    </template>
+                </div>
+
+                <div class="px-5 py-3.5 border-t border-slate-100 bg-white flex items-center justify-between text-xs shrink-0">
+                    <span class="font-semibold text-slate-600 tabular-nums" x-text="`${warehouseModal.selectedIds.length} gudang dipilih`"></span>
+                    <div class="flex gap-2">
+                        <button type="button" @click="warehouseModal.open = false" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold">Batal</button>
+                        <button type="button" :disabled="warehouseModal.saving" @click="saveWarehouses()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-60" x-text="warehouseModal.saving ? 'Menyimpan...' : 'Simpan Gudang'"></button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </template>
     @endif
 </div>
 
@@ -531,6 +606,7 @@
             roles: cfg.roles || [],
             permissions: uniqueById(cfg.permissions || []),
             departments: uniqueById(cfg.departments || []),
+            warehouses: uniqueById(cfg.warehouses || []),
             linkedLevelsCount: cfg.linkedLevelsCount || 0,
             csrfToken: cfg.csrfToken,
             canCreate: Boolean(cfg.canCreate),
@@ -551,6 +627,7 @@
                 selectedIds: [],
             },
             levelLinkModal: { open: false, saving: false, roleId: null, roleCode: '', query: '', selectedIds: [] },
+            warehouseModal: { open: false, saving: false, roleId: null, roleCode: '', query: '', selectedIds: [] },
             init() {
                 const shell = document.body._x_dataStack?.[0];
                 if (cfg.flashToast && shell?.notify) {
@@ -558,12 +635,18 @@
                 }
 
                 const syncLock = () => {
-                    const anyOpen = Boolean(this.roleModal.open || this.permModal.open || this.levelLinkModal.open);
+                    const anyOpen = Boolean(
+                        this.roleModal.open
+                        || this.permModal.open
+                        || this.levelLinkModal.open
+                        || this.warehouseModal.open
+                    );
                     window.dispatchEvent(new CustomEvent('inv-modal-toggle', { detail: { open: anyOpen } }));
                 };
                 this.$watch('roleModal.open', syncLock);
                 this.$watch('permModal.open', syncLock);
                 this.$watch('levelLinkModal.open', syncLock);
+                this.$watch('warehouseModal.open', syncLock);
             },
             get filteredRoles() {
                 const q = this.search.trim().toLowerCase();
@@ -572,6 +655,7 @@
                     [r.code, r.name, r.description].some(v => (v || '').toLowerCase().includes(q))
                     || (r.permissions || []).some(p => (p.code || '').toLowerCase().includes(q))
                     || (r.job_levels || []).some(l => [l.code, l.name, l.department?.code].some(v => (v || '').toLowerCase().includes(q)))
+                    || (r.warehouses || []).some(w => [w.code, w.name].some(v => (v || '').toLowerCase().includes(q)))
                 );
             },
             isMenuPermission(p) {
@@ -903,6 +987,63 @@
                     document.body._x_dataStack?.[0]?.notify?.('Gagal', e.message);
                 } finally {
                     this.levelLinkModal.saving = false;
+                }
+            },
+            get filteredWarehouses() {
+                const q = this.warehouseModal.query.trim().toLowerCase();
+                if (!q) return this.warehouses;
+                return this.warehouses.filter(w => [w.code, w.name].some(v => (v || '').toLowerCase().includes(q)));
+            },
+            openWarehouseModal(role) {
+                if (!this.canUpdate) return;
+                this.warehouseModal = {
+                    open: true,
+                    saving: false,
+                    roleId: Number(role.id),
+                    roleCode: role.code,
+                    query: '',
+                    selectedIds: uniqueIds((role.warehouses || []).map(w => w.id)),
+                };
+            },
+            toggleWarehouse(id) {
+                const num = Number(id);
+                const next = new Set(this.warehouseModal.selectedIds);
+                if (next.has(num)) {
+                    next.delete(num);
+                } else {
+                    next.add(num);
+                }
+                this.warehouseModal.selectedIds = Array.from(next);
+            },
+            setAllWarehouses(checked) {
+                this.warehouseModal.selectedIds = checked ? uniqueIds(this.warehouses.map(w => w.id)) : [];
+            },
+            async saveWarehouses() {
+                this.warehouseModal.saving = true;
+                try {
+                    const cleanIds = uniqueIds(this.warehouseModal.selectedIds);
+                    this.warehouseModal.selectedIds = cleanIds;
+
+                    const url = this.urls.warehouseSyncTemplate.replace('__ROLE__', String(this.warehouseModal.roleId));
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': this.csrfToken },
+                        body: JSON.stringify({ warehouse_ids: cleanIds }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.message || 'Gagal menyimpan akses gudang.');
+                    if (Array.isArray(data.roles)) {
+                        this.roles = data.roles;
+                    } else if (data.role) {
+                        data.role.warehouses = uniqueById(data.role.warehouses || []);
+                        this.roles = this.roles.map(r => Number(r.id) === Number(data.role.id) ? data.role : r);
+                    }
+                    document.body._x_dataStack?.[0]?.notify?.('Berhasil', data.message);
+                    this.warehouseModal.open = false;
+                } catch (e) {
+                    document.body._x_dataStack?.[0]?.notify?.('Gagal', e.message);
+                } finally {
+                    this.warehouseModal.saving = false;
                 }
             },
         };

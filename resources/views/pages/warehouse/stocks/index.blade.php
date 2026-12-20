@@ -2,7 +2,7 @@
 
 @section('title', 'Stok per Gudang & BC')
 @section('page_title', 'Stok per Gudang & BC')
-@section('page_subtitle', 'Saldo On-Hand, Reserved, Available, dan Stok Awal / Penyesuaian terfilter sesuai admin gudang')
+@section('page_subtitle', 'Saldo On-Hand, Reserved, Available, dan Stok Awal / Penyesuaian terfilter sesuai role & admin gudang')
 
 @section('content')
 @php
@@ -45,6 +45,8 @@
     $fromRow     = $stocks->firstItem() ?? 0;
     $toRow       = $stocks->lastItem() ?? 0;
 
+    $defaultWhId = $warehouses->count() === 1 ? (int) $warehouses->first()->id : null;
+
     $pageWindow = [];
     if ($lastPage <= 7) {
         $pageWindow = range(1, $lastPage);
@@ -69,6 +71,7 @@
     x-data="warehouseStockPage({
         stocks: @js($payloadStocks),
         adjustUrl: @js(route('warehouse.stocks.adjust')),
+        defaultWarehouseId: @js($defaultWhId),
     })"
     class="space-y-5"
 >
@@ -85,7 +88,7 @@
 
     @if (is_array($allowedWhIds) && count($allowedWhIds) === 0)
         <div class="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900">
-            Akun Anda belum ditugaskan sebagai admin pada gudang manapun di <strong>Master Gudang</strong>. Hubungi SUPER_ADMIN untuk mapping di <code>warehouse_admins</code>.
+            Akun Anda belum ditugaskan sebagai admin pada gudang manapun di <strong>Master Gudang</strong>. Hubungi SUPER_ADMIN untuk mapping di <code>role_warehouses</code> atau <code>warehouse_admins</code>.
         </div>
     @endif
 
@@ -419,6 +422,7 @@ function warehouseStockPage(cfg) {
     return {
         stocks: cfg.stocks || [],
         adjustUrl: cfg.adjustUrl,
+        defaultWarehouseId: cfg.defaultWarehouseId || null,
         form: emptyForm(),
         adjustModal: { open: false },
         historyModal: { open: false, data: null },
@@ -448,7 +452,10 @@ function warehouseStockPage(cfg) {
                     };
                 }
             } else {
-                this.form = emptyForm();
+                this.form = {
+                    ...emptyForm(),
+                    warehouse_id: this.defaultWarehouseId ? String(this.defaultWarehouseId) : '',
+                };
             }
             this.adjustModal.open = true;
             this.syncLock();

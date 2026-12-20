@@ -7,6 +7,7 @@ use App\Models\Department;
 use App\Models\Employee;
 use App\Models\Permission;
 use App\Models\Role;
+use App\Models\Warehouse;
 use App\Support\PermissionGate;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -77,11 +78,15 @@ class RoleAccessController extends Controller
 
         $departments = $this->loadAllDepartments();
 
+        $warehouses = Warehouse::query()
+            ->orderBy('code')
+            ->get(['id', 'code', 'name', 'is_mrp_included']);
+
         $stats = [
-            'role_total' => $roles->count(),
-            'role_active' => $roles->where('is_active', true)->count(),
+            'role_total'       => $roles->count(),
+            'role_active'      => $roles->where('is_active', true)->count(),
             'permission_total' => $permissions->count(),
-            'linked_levels' => DB::table('job_level_role')->distinct('job_level_id')->count('job_level_id'),
+            'linked_levels'    => DB::table('job_level_role')->distinct('job_level_id')->count('job_level_id'),
         ];
 
         $abilities = [
@@ -91,7 +96,14 @@ class RoleAccessController extends Controller
             'delete' => $this->canRole('delete'),
         ];
 
-        return view('pages.master.roles.index', compact('roles', 'permissions', 'departments', 'stats', 'abilities'));
+        return view('pages.master.roles.index', compact(
+            'roles',
+            'permissions',
+            'departments',
+            'warehouses',
+            'stats',
+            'abilities'
+        ));
     }
 
     public function store(Request $request): RedirectResponse
@@ -99,16 +111,16 @@ class RoleAccessController extends Controller
         abort_unless($this->canRole('create'), 403, 'Anda tidak memiliki hak akses Create Role.');
 
         $validated = $request->validate([
-            'code' => ['required', 'string', 'max:40', 'unique:roles,code'],
-            'name' => ['required', 'string', 'max:100'],
+            'code'        => ['required', 'string', 'max:40', 'unique:roles,code'],
+            'name'        => ['required', 'string', 'max:100'],
             'description' => ['nullable', 'string'],
         ]);
 
         Role::create([
-            'code' => strtoupper(trim($validated['code'])),
-            'name' => trim($validated['name']),
+            'code'        => strtoupper(trim($validated['code'])),
+            'name'        => trim($validated['name']),
             'description' => $validated['description'] ?? null,
-            'is_active' => $request->boolean('is_active'),
+            'is_active'   => $request->boolean('is_active'),
         ]);
 
         return back()->with('toast', ['title' => 'Berhasil', 'message' => 'Role baru berhasil ditambahkan.']);
@@ -119,16 +131,16 @@ class RoleAccessController extends Controller
         abort_unless($this->canRole('update'), 403, 'Anda tidak memiliki hak akses Update Role.');
 
         $validated = $request->validate([
-            'code' => ['required', 'string', 'max:40', Rule::unique('roles', 'code')->ignore($role->id)],
-            'name' => ['required', 'string', 'max:100'],
+            'code'        => ['required', 'string', 'max:40', Rule::unique('roles', 'code')->ignore($role->id)],
+            'name'        => ['required', 'string', 'max:100'],
             'description' => ['nullable', 'string'],
         ]);
 
         $role->update([
-            'code' => strtoupper(trim($validated['code'])),
-            'name' => trim($validated['name']),
+            'code'        => strtoupper(trim($validated['code'])),
+            'name'        => trim($validated['name']),
             'description' => $validated['description'] ?? null,
-            'is_active' => $request->boolean('is_active'),
+            'is_active'   => $request->boolean('is_active'),
         ]);
 
         return back()->with('toast', ['title' => 'Berhasil', 'message' => "Role {$role->code} berhasil diperbarui."]);
@@ -149,7 +161,7 @@ class RoleAccessController extends Controller
         abort_unless($this->canRole('update'), 403, 'Anda tidak memiliki hak akses Update Role.');
 
         $validated = $request->validate([
-            'permission_ids' => ['nullable', 'array'],
+            'permission_ids'   => ['nullable', 'array'],
             'permission_ids.*' => ['integer', 'exists:permissions,id'],
         ]);
 
@@ -174,8 +186,8 @@ class RoleAccessController extends Controller
 
         return response()->json([
             'message' => "Hak akses pada role {$role->code} berhasil disimpan.",
-            'role' => $updated,
-            'roles' => $allRoles,
+            'role'    => $updated,
+            'roles'   => $allRoles,
         ]);
     }
 
@@ -184,7 +196,7 @@ class RoleAccessController extends Controller
         abort_unless($this->canRole('update'), 403, 'Anda tidak memiliki hak akses Update Role.');
 
         $validated = $request->validate([
-            'job_level_ids' => ['nullable', 'array'],
+            'job_level_ids'   => ['nullable', 'array'],
             'job_level_ids.*' => ['integer', 'exists:job_levels,id'],
         ]);
 
@@ -219,7 +231,7 @@ class RoleAccessController extends Controller
                     ->implode('; ');
 
                 return response()->json([
-                    'message' => "Gagal menyimpan: {$summary}. Lepas dulu dari role tersebut atau pilih level lain.",
+                    'message'   => "Gagal menyimpan: {$summary}. Lepas dulu dari role tersebut atau pilih level lain.",
                     'conflicts' => $conflicts,
                 ], 422);
             }
@@ -238,10 +250,44 @@ class RoleAccessController extends Controller
         $linkedCount = DB::table('job_level_role')->distinct('job_level_id')->count('job_level_id');
 
         return response()->json([
-            'message' => "Tautan departemen & level untuk role {$role->code} berhasil disimpan.",
-            'role' => $updated,
-            'roles' => $allRoles,
+            'message'             => "Tautan departemen & level untuk role {$role->code} berhasil disimpan.",
+            'role'                => $updated,
+            'roles'               => $allRoles,
             'linked_levels_count' => $linkedCount,
+        ]);
+    }
+
+    public function syncWarehouses(Request $request, Role $role): JsonResponse
+    {
+        abort_unless($this->canRole('update'), 403, 'Anda tidak memiliki hak akses Update Role.');
+
+        $validated = $request->validate([
+            'warehouse_ids'   => ['nullable', 'array'],
+            'warehouse_ids.*' => ['integer', 'exists:warehouses,id'],
+        ]);
+
+        $warehouseIds = collect($validated['warehouse_ids'] ?? [])
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
+            ->unique()
+            ->values()
+            ->all();
+
+        DB::transaction(function () use ($role, $warehouseIds) {
+            $role->warehouses()->sync($warehouseIds);
+        });
+
+        if (method_exists(PermissionGate::class, 'flush')) {
+            PermissionGate::flush();
+        }
+
+        $allRoles = $this->loadAllRoles();
+        $updated = $allRoles->firstWhere('id', $role->id) ?? $this->loadRoleRelations($role);
+
+        return response()->json([
+            'message' => "Akses gudang untuk role {$role->code} berhasil disimpan.",
+            'role'    => $updated,
+            'roles'   => $allRoles,
         ]);
     }
 
@@ -337,6 +383,9 @@ class RoleAccessController extends Controller
                     ->withCount('employees')
                     ->orderBy('department_id')
                     ->orderBy('tier_rank'),
+                'warehouses' => fn ($q) => $q
+                    ->select('warehouses.id', 'code', 'name', 'is_mrp_included')
+                    ->orderBy('code'),
             ])
             ->orderBy('code')
             ->get();
@@ -354,6 +403,9 @@ class RoleAccessController extends Controller
                 ->withCount('employees')
                 ->orderBy('department_id')
                 ->orderBy('tier_rank'),
+            'warehouses' => fn ($q) => $q
+                ->select('warehouses.id', 'code', 'name', 'is_mrp_included')
+                ->orderBy('code'),
         ]);
     }
 }

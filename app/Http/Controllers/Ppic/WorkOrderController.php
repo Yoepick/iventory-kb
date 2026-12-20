@@ -12,6 +12,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class WorkOrderController extends Controller
@@ -248,13 +249,22 @@ class WorkOrderController extends Controller
         abort_unless($this->canWo('write'), 403);
 
         $data = $request->validate([
-            'operation_id'   => ['nullable', 'integer'],
-            'work_center_id' => ['required', 'integer'],
+            'operation_id'   => ['nullable', 'integer', 'exists:work_order_operations,id'],
+            'work_center_id' => ['required', 'integer', 'exists:work_centers,id'],
+            'shift'          => ['nullable', 'string', Rule::in(['SHIFT_1', 'SHIFT_2', 'SHIFT_3'])],
             'qty_in'         => ['required', 'numeric', 'min:0'],
             'qty_good'       => ['required', 'numeric', 'min:0'],
             'qty_scrap'      => ['nullable', 'numeric', 'min:0'],
             'notes'          => ['nullable', 'string', 'max:500'],
         ]);
+
+        $shift = $data['shift'] ?? null;
+        $notes = trim((string) ($data['notes'] ?? ''));
+        $hasShiftCol = Schema::hasTable('work_order_wip_logs') && Schema::hasColumn('work_order_wip_logs', 'shift');
+
+        if ($shift && ! $hasShiftCol) {
+            $notes = $notes !== '' ? "[{$shift}] {$notes}" : "[{$shift}]";
+        }
 
         $service->recordWip(
             workOrderId: $workOrderId,
@@ -262,10 +272,18 @@ class WorkOrderController extends Controller
             qtyIn: (float) $data['qty_in'],
             qtyGood: (float) $data['qty_good'],
             qtyScrap: (float) ($data['qty_scrap'] ?? 0),
-            notes: $data['notes'] ?? null,
+            notes: $notes !== '' ? $notes : null,
             actor: $this->currentEmployee(),
             operationId: ! empty($data['operation_id']) ? (int) $data['operation_id'] : null
         );
+
+        if ($shift && $hasShiftCol) {
+            DB::table('work_order_wip_logs')
+                ->where('work_order_id', $workOrderId)
+                ->orderByDesc('id')
+                ->limit(1)
+                ->update(['shift' => $shift]);
+        }
 
         return redirect()
             ->route('ppic.work-orders.index', ['wo_id' => $workOrderId])

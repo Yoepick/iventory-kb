@@ -12,6 +12,7 @@ use App\Support\PermissionGate;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
@@ -75,20 +76,63 @@ class WarehouseStockController extends Controller
         return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
     }
 
+    /**
+     * @return array<int, int>|null null = semua gudang (unrestricted)
+     */
     private function allowedWarehouseIds(?Employee $emp): ?array
     {
         if ($this->isSuperAdmin($emp)) {
-            return null; // null = semua gudang
+            return null;
         }
         if (! $emp) {
             return [];
         }
 
-        return DB::table('warehouse_admins')
-            ->where('employee_id', $emp->id)
-            ->pluck('warehouse_id')
+        $emp->loadMissing('jobLevel.roles.permissions');
+
+        $permCodes = collect($emp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        if ($permCodes->contains('warehouse.all') || $permCodes->contains('warehouse.stocks.all_warehouses')) {
+            return null;
+        }
+
+        // 1. Prioritas utama: mapping per role di role_warehouses
+        $roleIds = collect($emp->jobLevel?->roles ?? [])
+            ->pluck('id')
             ->map(fn ($id) => (int) $id)
-            ->all();
+            ->filter()
+            ->unique()
+            ->values();
+
+        if ($roleIds->isNotEmpty() && Schema::hasTable('role_warehouses')) {
+            $roleWhIds = DB::table('role_warehouses')
+                ->whereIn('role_id', $roleIds)
+                ->pluck('warehouse_id')
+                ->map(fn ($id) => (int) $id)
+                ->unique()
+                ->values()
+                ->all();
+
+            if (! empty($roleWhIds)) {
+                return $roleWhIds;
+            }
+        }
+
+        // 2. Fallback: mapping langsung per pegawai di warehouse_admins
+        if (Schema::hasTable('warehouse_admins')) {
+            return DB::table('warehouse_admins')
+                ->where('employee_id', $emp->id)
+                ->pluck('warehouse_id')
+                ->map(fn ($id) => (int) $id)
+                ->unique()
+                ->values()
+                ->all();
+        }
+
+        return [];
     }
 
     public function index(Request $request): View

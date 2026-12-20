@@ -24,6 +24,10 @@ public function permissions()
 {
     return $this->belongsToMany(Permission::class, 'role_permission', 'role_id', 'permission_id');
 }
-    
+public function warehouses()
+{
+    return $this->belongsToMany(\App\Models\Warehouse::class, 'role_warehouses', 'role_id', 'warehouse_id')
+        ->withTimestamps();
+}    
    
 }
