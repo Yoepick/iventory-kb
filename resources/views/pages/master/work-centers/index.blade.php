@@ -5,6 +5,59 @@
 @section('page_subtitle', 'Kapasitas per jam, jam shift & departemen penanggung jawab')
 
 @section('content')
+@php
+    $authUser = auth()->user();
+    $authEmp = $authUser instanceof \App\Models\Employee
+        ? $authUser
+        : ($authUser?->employee ?? $authUser);
+
+    if ($authEmp && method_exists($authEmp, 'loadMissing')) {
+        $authEmp->loadMissing('jobLevel.roles.permissions');
+    }
+
+    $hasWcPerm = function (string $action) use ($authEmp): bool {
+        if (
+            \App\Support\PermissionGate::allows('work_center', $action)
+            || \App\Support\PermissionGate::allows('work_centers', $action)
+        ) {
+            return true;
+        }
+        if (! $authEmp) {
+            return false;
+        }
+        if (method_exists($authEmp, 'hasRole') && $authEmp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.work_centers.view', 'work_centers.view', 'work_center.view', 'work_centers.all', 'work_center.all', 'menu.master.view'],
+            'create' => ['work_centers.create', 'work_center.create', 'work_centers.all', 'work_center.all'],
+            'update' => ['work_centers.update', 'work_center.update', 'work_centers.all', 'work_center.all'],
+            'delete' => ['work_centers.delete', 'work_center.delete', 'work_centers.all', 'work_center.all'],
+            default  => ["work_centers.{$action}", "work_center.{$action}", 'work_centers.all', 'work_center.all'],
+        };
+
+        if (method_exists($authEmp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($authEmp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        $roleCodes = collect($authEmp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    };
+
+    $canCreateWc = $hasWcPerm('create');
+    $canEditWc   = $hasWcPerm('update');
+    $canDeleteWc = $hasWcPerm('delete');
+@endphp
+
 <div x-data="{ open: false, isEdit: false, action: @js(route('master.work-centers.store')), form: { code: '', name: '', department_id: '', capacity_per_hour: 100, capacity_unit: 'PAIR', shift_hours: 8, is_active: true } }" class="space-y-5">
     <div class="bg-white rounded-2xl border p-4 shadow-sm flex flex-wrap justify-between gap-3">
         <form method="GET" class="flex gap-2">
@@ -12,7 +65,7 @@
             <button type="submit" class="px-3.5 py-2 rounded-xl border text-xs font-semibold hover:bg-slate-50">Cari</button>
         </form>
 
-        @canAction('work_center', 'create')
+        @if ($canCreateWc)
             <button
                 type="button"
                 @click="isEdit=false; action=@js(route('master.work-centers.store')); form={code:'',name:'',department_id:'',capacity_per_hour:100,capacity_unit:'PAIR',shift_hours:8,is_active:true}; open=true"
@@ -20,7 +73,7 @@
             >
                 + Work Center
             </button>
-        @endcanAction
+        @endif
     </div>
 
     <div class="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -36,17 +89,12 @@
                 <p class="text-xs text-slate-500 mt-1">Dept: {{ $wc->department?->code ?: '-' }}</p>
                 <p class="text-xs text-slate-700 mt-2 font-mono">{{ number_format($wc->capacity_per_hour, 0) }} {{ $wc->capacity_unit }}/jam</p>
 
-                @php
-                    $canEditWc = \App\Support\PermissionGate::allows('work_center', 'update');
-                    $canDeleteWc = \App\Support\PermissionGate::allows('work_center', 'delete');
-                @endphp
-
                 @if ($canEditWc || $canDeleteWc)
                     <div class="mt-auto pt-3 border-t flex justify-end gap-3 text-xs">
                         @if ($canEditWc)
                             <button
                                 type="button"
-                                @click="isEdit=true; action='{{ route('master.work-centers.update', $wc) }}'; form={{ json_encode($wc) }}; open=true"
+                                @click='isEdit=true; action="{{ route('master.work-centers.update', $wc) }}"; form=@json($wc); open=true'
                                 class="text-indigo-600 font-semibold hover:underline"
                             >
                                 Edit
@@ -66,7 +114,7 @@
         @endforeach
     </div>
 
-    @if (\App\Support\PermissionGate::allows('work_center', 'create') || \App\Support\PermissionGate::allows('work_center', 'update'))
+    @if ($canCreateWc || $canEditWc)
         <template x-teleport="body">
             <div x-cloak x-show="open" @keydown.escape.window="open=false" class="inv-modal-backdrop flex items-center justify-center p-4">
                 <div @click.outside="open=false" class="bg-white rounded-2xl max-w-md w-full overflow-hidden shadow-2xl text-xs">

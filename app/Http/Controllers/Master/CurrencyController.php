@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Master;
 use App\Http\Controllers\Controller;
 use App\Models\Currency;
 use App\Models\CurrencyExchangeRate;
+use App\Models\Employee;
 use App\Support\PermissionGate;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -14,9 +15,56 @@ use Illuminate\View\View;
 
 class CurrencyController extends Controller
 {
+    private function canCurrency(string $action): bool
+    {
+        if (
+            PermissionGate::allows('currency', $action)
+            || PermissionGate::allows('currencies', $action)
+        ) {
+            return true;
+        }
+
+        $user = auth()->user();
+        $emp = $user instanceof Employee ? $user : ($user?->employee ?? $user);
+        if (! $emp) {
+            return false;
+        }
+
+        if (method_exists($emp, 'hasRole') && $emp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.currencies.view', 'currencies.view', 'currency.view', 'currencies.all', 'currency.all', 'menu.master.view'],
+            'create' => ['currencies.create', 'currency.create', 'currencies.all', 'currency.all'],
+            'update' => ['currencies.update', 'currency.update', 'currencies.all', 'currency.all'],
+            'delete' => ['currencies.delete', 'currency.delete', 'currencies.all', 'currency.all'],
+            default  => ["currencies.{$action}", "currency.{$action}", 'currencies.all', 'currency.all'],
+        };
+
+        if (method_exists($emp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($emp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        if (method_exists($emp, 'loadMissing')) {
+            $emp->loadMissing('jobLevel.roles.permissions');
+        }
+
+        $roleCodes = collect($emp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($role) => $role->permissions ?? collect())
+            ->map(fn ($perm) => strtolower((string) ($perm->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    }
+
     public function index(Request $request): View
     {
-        abort_unless(PermissionGate::allows('currency', 'view'), 403, 'Anda tidak memiliki hak akses View Currency.');
+        abort_unless($this->canCurrency('view'), 403, 'Anda tidak memiliki hak akses View Currency.');
 
         $search = trim((string) $request->get('q', ''));
         $perPage = (int) $request->get('per_page', 20);
@@ -52,18 +100,26 @@ class CurrencyController extends Controller
             'base' => Currency::where('is_base', true)->value('code') ?? 'IDR',
         ];
 
+        $abilities = [
+            'view'   => true,
+            'create' => $this->canCurrency('create'),
+            'update' => $this->canCurrency('update'),
+            'delete' => $this->canCurrency('delete'),
+        ];
+
         return view('pages.master.currencies.index', compact(
             'currencies',
             'allCurrencies',
             'recentRates',
             'search',
-            'stats'
+            'stats',
+            'abilities'
         ));
     }
 
     public function store(Request $request): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('currency', 'create'), 403, 'Anda tidak memiliki hak akses Create Currency.');
+        abort_unless($this->canCurrency('create'), 403, 'Anda tidak memiliki hak akses Create Currency.');
 
         $data = $request->validate([
             'code' => ['required', 'string', 'max:10', 'unique:currencies,code'],
@@ -117,7 +173,7 @@ class CurrencyController extends Controller
 
     public function update(Request $request, Currency $currency): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('currency', 'update'), 403, 'Anda tidak memiliki hak akses Update Currency.');
+        abort_unless($this->canCurrency('update'), 403, 'Anda tidak memiliki hak akses Update Currency.');
 
         $data = $request->validate([
             'code' => ['required', 'string', 'max:10', Rule::unique('currencies', 'code')->ignore($currency->id)],
@@ -171,7 +227,7 @@ class CurrencyController extends Controller
 
     public function destroy(Currency $currency): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('currency', 'delete'), 403, 'Anda tidak memiliki hak akses Delete Currency.');
+        abort_unless($this->canCurrency('delete'), 403, 'Anda tidak memiliki hak akses Delete Currency.');
 
         if ($currency->is_base || strtoupper((string) $currency->code) === 'IDR') {
             return back()->with('toast', ['title' => 'Ditolak', 'message' => 'Base currency tidak bisa dihapus.']);

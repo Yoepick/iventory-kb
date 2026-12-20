@@ -6,9 +6,61 @@
 
 @section('content')
 @php
-    $canCreateDept = \App\Support\PermissionGate::allows('department', 'create');
-    $canUpdateDept = \App\Support\PermissionGate::allows('department', 'update');
-    $canDeleteDept = \App\Support\PermissionGate::allows('department', 'delete');
+    $authUser = auth()->user();
+    $authEmp = $authUser instanceof \App\Models\Employee
+        ? $authUser
+        : ($authUser?->employee ?? $authUser);
+
+    if ($authEmp && method_exists($authEmp, 'loadMissing')) {
+        $authEmp->loadMissing('jobLevel.roles.permissions');
+    }
+
+    $hasDeptPerm = function (string $action) use ($authEmp, $abilities): bool {
+        if (isset($abilities) && array_key_exists($action, $abilities)) {
+            if ((bool) $abilities[$action]) {
+                return true;
+            }
+        }
+        if (
+            \App\Support\PermissionGate::allows('department', $action)
+            || \App\Support\PermissionGate::allows('departments', $action)
+        ) {
+            return true;
+        }
+        if (! $authEmp) {
+            return false;
+        }
+        if (method_exists($authEmp, 'hasRole') && $authEmp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.departments.view', 'departments.view', 'department.view', 'departments.all', 'department.all', 'menu.master.view'],
+            'create' => ['departments.create', 'department.create', 'departments.all', 'department.all'],
+            'update' => ['departments.update', 'department.update', 'departments.all', 'department.all'],
+            'delete' => ['departments.delete', 'department.delete', 'departments.all', 'department.all'],
+            default  => ["departments.{$action}", "department.{$action}", 'departments.all', 'department.all'],
+        };
+
+        if (method_exists($authEmp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($authEmp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        $roleCodes = collect($authEmp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    };
+
+    $canCreateDept = $hasDeptPerm('create');
+    $canUpdateDept = $hasDeptPerm('update');
+    $canDeleteDept = $hasDeptPerm('delete');
 @endphp
 
 <div
@@ -228,6 +280,7 @@
             </div>
         </template>
     </div>
+  
 
     {{-- Modal Tautkan Karyawan --}}
     @if ($canUpdateDept)

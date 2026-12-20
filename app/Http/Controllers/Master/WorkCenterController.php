@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Master;
 
 use App\Http\Controllers\Controller;
 use App\Models\Department;
+use App\Models\Employee;
 use App\Models\WorkCenter;
 use App\Support\PermissionGate;
 use Illuminate\Http\RedirectResponse;
@@ -13,9 +14,56 @@ use Illuminate\View\View;
 
 class WorkCenterController extends Controller
 {
+    private function canWorkCenter(string $action): bool
+    {
+        if (
+            PermissionGate::allows('work_center', $action)
+            || PermissionGate::allows('work_centers', $action)
+        ) {
+            return true;
+        }
+
+        $user = auth()->user();
+        $emp = $user instanceof Employee ? $user : ($user?->employee ?? $user);
+        if (! $emp) {
+            return false;
+        }
+
+        if (method_exists($emp, 'hasRole') && $emp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.work_centers.view', 'work_centers.view', 'work_center.view', 'work_centers.all', 'work_center.all', 'menu.master.view'],
+            'create' => ['work_centers.create', 'work_center.create', 'work_centers.all', 'work_center.all'],
+            'update' => ['work_centers.update', 'work_center.update', 'work_centers.all', 'work_center.all'],
+            'delete' => ['work_centers.delete', 'work_center.delete', 'work_centers.all', 'work_center.all'],
+            default  => ["work_centers.{$action}", "work_center.{$action}", 'work_centers.all', 'work_center.all'],
+        };
+
+        if (method_exists($emp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($emp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        if (method_exists($emp, 'loadMissing')) {
+            $emp->loadMissing('jobLevel.roles.permissions');
+        }
+
+        $roleCodes = collect($emp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($role) => $role->permissions ?? collect())
+            ->map(fn ($perm) => strtolower((string) ($perm->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    }
+
     public function index(Request $request): View
     {
-        abort_unless(PermissionGate::allows('work_center', 'view'), 403, 'Anda tidak memiliki hak akses View Work Center.');
+        abort_unless($this->canWorkCenter('view'), 403, 'Anda tidak memiliki hak akses View Work Center.');
 
         $search = trim((string) $request->get('q', ''));
 
@@ -36,12 +84,19 @@ class WorkCenterController extends Controller
             'capacity_hour' => (float) WorkCenter::where('is_active', true)->sum('capacity_per_hour'),
         ];
 
-        return view('pages.master.work-centers.index', compact('workCenters', 'departments', 'search', 'stats'));
+        $abilities = [
+            'view'   => true,
+            'create' => $this->canWorkCenter('create'),
+            'update' => $this->canWorkCenter('update'),
+            'delete' => $this->canWorkCenter('delete'),
+        ];
+
+        return view('pages.master.work-centers.index', compact('workCenters', 'departments', 'search', 'stats', 'abilities'));
     }
 
     public function store(Request $request): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('work_center', 'create'), 403, 'Anda tidak memiliki hak akses Create Work Center.');
+        abort_unless($this->canWorkCenter('create'), 403, 'Anda tidak memiliki hak akses Create Work Center.');
 
         $data = $request->validate([
             'code' => ['required', 'string', 'max:40', 'unique:work_centers,code'],
@@ -64,7 +119,7 @@ class WorkCenterController extends Controller
 
     public function update(Request $request, WorkCenter $workCenter): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('work_center', 'update'), 403, 'Anda tidak memiliki hak akses Update Work Center.');
+        abort_unless($this->canWorkCenter('update'), 403, 'Anda tidak memiliki hak akses Update Work Center.');
 
         $data = $request->validate([
             'code' => ['required', 'string', 'max:40', Rule::unique('work_centers', 'code')->ignore($workCenter->id)],
@@ -87,7 +142,7 @@ class WorkCenterController extends Controller
 
     public function destroy(WorkCenter $workCenter): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('work_center', 'delete'), 403, 'Anda tidak memiliki hak akses Delete Work Center.');
+        abort_unless($this->canWorkCenter('delete'), 403, 'Anda tidak memiliki hak akses Delete Work Center.');
 
         $workCenter->delete();
 

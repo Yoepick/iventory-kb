@@ -15,9 +15,56 @@ use Illuminate\View\View;
 
 class EmployeeController extends Controller
 {
+    private function canEmployee(string $action): bool
+    {
+        if (
+            PermissionGate::allows('employee', $action)
+            || PermissionGate::allows('employees', $action)
+        ) {
+            return true;
+        }
+
+        $user = auth()->user();
+        $emp = $user instanceof Employee ? $user : ($user?->employee ?? $user);
+        if (! $emp) {
+            return false;
+        }
+
+        if (method_exists($emp, 'hasRole') && $emp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.employees.view', 'employees.view', 'employee.view', 'employees.all', 'employee.all', 'menu.master.view'],
+            'create' => ['employees.create', 'employee.create', 'employees.all', 'employee.all'],
+            'update' => ['employees.update', 'employee.update', 'employees.all', 'employee.all'],
+            'delete' => ['employees.delete', 'employee.delete', 'employees.all', 'employee.all'],
+            default  => ["employees.{$action}", "employee.{$action}", 'employees.all', 'employee.all'],
+        };
+
+        if (method_exists($emp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($emp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        if (method_exists($emp, 'loadMissing')) {
+            $emp->loadMissing('jobLevel.roles.permissions');
+        }
+
+        $roleCodes = collect($emp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($role) => $role->permissions ?? collect())
+            ->map(fn ($perm) => strtolower((string) ($perm->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    }
+
     public function index(Request $request): View
     {
-        abort_unless(PermissionGate::allows('employee', 'view'), 403, 'Anda tidak memiliki hak akses View Karyawan.');
+        abort_unless($this->canEmployee('view'), 403, 'Anda tidak memiliki hak akses View Karyawan.');
 
         $search = trim((string) $request->input('q', $request->input('search', '')));
         $status = strtoupper((string) $request->input('status', 'ALL'));
@@ -79,6 +126,13 @@ class EmployeeController extends Controller
                 ->count(),
         ];
 
+        $abilities = [
+            'view'   => true,
+            'create' => $this->canEmployee('create'),
+            'update' => $this->canEmployee('update'),
+            'delete' => $this->canEmployee('delete'),
+        ];
+
         return view('pages.master.employees.index', compact(
             'employees',
             'departments',
@@ -87,13 +141,14 @@ class EmployeeController extends Controller
             'search',
             'status',
             'departmentId',
-            'perPage'
+            'perPage',
+            'abilities'
         ));
     }
 
     public function store(Request $request): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('employee', 'create'), 403, 'Anda tidak memiliki hak akses Create Karyawan.');
+        abort_unless($this->canEmployee('create'), 403, 'Anda tidak memiliki hak akses Create Karyawan.');
 
         $this->normalizeLoginInputs($request);
 
@@ -145,7 +200,7 @@ class EmployeeController extends Controller
 
     public function update(Request $request, Employee $employee): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('employee', 'update'), 403, 'Anda tidak memiliki hak akses Update Karyawan.');
+        abort_unless($this->canEmployee('update'), 403, 'Anda tidak memiliki hak akses Update Karyawan.');
 
         $this->normalizeLoginInputs($request);
 
@@ -199,7 +254,7 @@ class EmployeeController extends Controller
 
     public function resetPassword(Employee $employee): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('employee', 'update'), 403, 'Anda tidak memiliki hak akses Reset Password Karyawan.');
+        abort_unless($this->canEmployee('update'), 403, 'Anda tidak memiliki hak akses Reset Password Karyawan.');
 
         $plain = $employee->defaultPasswordPlain();
 
@@ -218,7 +273,7 @@ class EmployeeController extends Controller
 
     public function destroy(Employee $employee): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('employee', 'delete'), 403, 'Anda tidak memiliki hak akses Delete Karyawan.');
+        abort_unless($this->canEmployee('delete'), 403, 'Anda tidak memiliki hak akses Delete Karyawan.');
 
         if ($employee->photo_path && Storage::disk('public')->exists($employee->photo_path)) {
             Storage::disk('public')->delete($employee->photo_path);

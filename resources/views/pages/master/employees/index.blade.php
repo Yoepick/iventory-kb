@@ -6,9 +6,56 @@
 
 @section('content')
 @php
-    $canCreateEmployee = \App\Support\PermissionGate::allows('employee', 'create');
-    $canUpdateEmployee = \App\Support\PermissionGate::allows('employee', 'update');
-    $canDeleteEmployee = \App\Support\PermissionGate::allows('employee', 'delete');
+    $authUser = auth()->user();
+    $authEmp = $authUser instanceof \App\Models\Employee
+        ? $authUser
+        : ($authUser?->employee ?? $authUser);
+
+    if ($authEmp && method_exists($authEmp, 'loadMissing')) {
+        $authEmp->loadMissing('jobLevel.roles.permissions');
+    }
+
+    $hasEmployeePerm = function (string $action) use ($authEmp): bool {
+        if (
+            \App\Support\PermissionGate::allows('employee', $action)
+            || \App\Support\PermissionGate::allows('employees', $action)
+        ) {
+            return true;
+        }
+        if (! $authEmp) {
+            return false;
+        }
+        if (method_exists($authEmp, 'hasRole') && $authEmp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.employees.view', 'employees.view', 'employee.view', 'employees.all', 'employee.all', 'menu.master.view'],
+            'create' => ['employees.create', 'employee.create', 'employees.all', 'employee.all'],
+            'update' => ['employees.update', 'employee.update', 'employees.all', 'employee.all'],
+            'delete' => ['employees.delete', 'employee.delete', 'employees.all', 'employee.all'],
+            default  => ["employees.{$action}", "employee.{$action}", 'employees.all', 'employee.all'],
+        };
+
+        if (method_exists($authEmp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($authEmp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        $roleCodes = collect($authEmp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    };
+
+    $canCreateEmployee = $hasEmployeePerm('create');
+    $canUpdateEmployee = $hasEmployeePerm('update');
+    $canDeleteEmployee = $hasEmployeePerm('delete');
 
     $employeePayload = $employees->getCollection()->map(function ($e) {
         return [
@@ -36,6 +83,7 @@
         employees: @js($employeePayload),
         canCreate: @js($canCreateEmployee),
         canUpdate: @js($canUpdateEmployee),
+        canDelete: @js($canDeleteEmployee),
         urls: {
             store: @js(route('master.employees.store')),
             updateBase: @js(url('/master/employees')),
@@ -352,6 +400,7 @@
             employees,
             canCreate: Boolean(cfg.canCreate),
             canUpdate: Boolean(cfg.canUpdate),
+            canDelete: Boolean(cfg.canDelete),
             urls: cfg.urls,
             photoPreview: null,
             modal: {

@@ -8,11 +8,18 @@
 
     @php
         $hasViteManifest = file_exists(public_path('build/manifest.json')) || file_exists(public_path('hot'));
-        $unreadUrl = \Illuminate\Support\Facades\Route::has('notifications.unread')
-            ? route('notifications.unread', [], false)
-            : '';
-        $markReadBaseUrl = \Illuminate\Support\Facades\Route::has('notifications.read')
-            ? url('/notifications')
+        $unreadUrl = \Illuminate\Support\Facades\Route::has('alerts.feed')
+            ? route('alerts.feed', [], false)
+            : (\Illuminate\Support\Facades\Route::has('notifications.unread')
+                ? route('notifications.unread', [], false)
+                : '');
+        $markReadBaseUrl = \Illuminate\Support\Facades\Route::has('alerts.read')
+            ? url('/alerts')
+            : (\Illuminate\Support\Facades\Route::has('notifications.read')
+                ? url('/notifications')
+                : '');
+        $markAllReadUrl = \Illuminate\Support\Facades\Route::has('alerts.read-all')
+            ? route('alerts.read-all', [], false)
             : '';
         $logoutUrl = \Illuminate\Support\Facades\Route::has('logout')
             ? route('logout')
@@ -62,9 +69,12 @@
     x-data="inventoryShell({
         unreadUrl: @js($unreadUrl),
         markReadBaseUrl: @js($markReadBaseUrl),
+        markAllReadUrl: @js($markAllReadUrl),
         initialUnread: {{ $unreadNotificationsCount ?? 0 }},
         initialItems: @js($headerNotifications ?? []),
+        initialApprovalCount: {{ $pendingApprovalCount ?? (($pendingSoCount ?? 0) + ($pendingPrCount ?? 0)) }},
         flashToast: @js(session('toast')),
+        pollIntervalMs: 5000,
     })"
     x-init="init()"
 >
@@ -90,38 +100,119 @@
         }
 
         $hasAuthUser = auth()->check();
-        $canPerm = function (string $code) use ($authEmployee, $hasAuthUser): bool {
+        $moduleAliases = [
+            'customer'      => 'customers',
+            'customers'     => 'customer',
+            'supplier'      => 'suppliers',
+            'suppliers'     => 'supplier',
+            'sales_order'   => 'sales_orders',
+            'sales_orders'  => 'sales_order',
+            'currency'      => 'currencies',
+            'currencies'    => 'currency',
+            'department'    => 'departments',
+            'departments'   => 'department',
+            'employee'      => 'employees',
+            'employees'     => 'employee',
+            'role'          => 'roles',
+            'roles'         => 'role',
+            'item'          => 'items',
+            'items'         => 'item',
+            'unit'          => 'units',
+            'units'         => 'unit',
+            'bom'           => 'boms',
+            'boms'          => 'bom',
+            'work_center'   => 'work_centers',
+            'work_centers'  => 'work_center',
+            'qc_parameter'  => 'qc_parameters',
+            'qc_parameters' => 'qc_parameter',
+        ];
+
+        $rolePermCodes = collect($authEmployee?->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        $canPerm = function (string $code) use ($authEmployee, $moduleAliases, $rolePermCodes): bool {
             if (! $authEmployee) {
-                return ! $hasAuthUser;
+                return false;
             }
             if (method_exists($authEmployee, 'hasRole') && $authEmployee->hasRole('SUPER_ADMIN')) {
                 return true;
             }
-            if (method_exists($authEmployee, 'hasPermission')) {
-                if ($authEmployee->hasPermission($code)) {
-                    return true;
+
+            $candidates = [$code];
+            if (str_contains($code, '.')) {
+                [$prefix, $rest] = explode('.', $code, 2);
+                if ($prefix === 'menu' && str_contains($rest, '.')) {
+                    [$mod, $act] = explode('.', $rest, 2);
+                    if (isset($moduleAliases[$mod])) {
+                        $candidates[] = "menu.{$moduleAliases[$mod]}.{$act}";
+                    }
+                    $candidates[] = "{$mod}.all";
+                    if (isset($moduleAliases[$mod])) {
+                        $candidates[] = "{$moduleAliases[$mod]}.all";
+                    }
+                } else {
+                    if (isset($moduleAliases[$prefix])) {
+                        $candidates[] = "{$moduleAliases[$prefix]}.{$rest}";
+                        $candidates[] = "{$moduleAliases[$prefix]}.all";
+                    }
+                    $candidates[] = "{$prefix}.all";
                 }
-                if (str_contains($code, '.')) {
-                    $module = explode('.', $code, 2)[0];
-                    if ($authEmployee->hasPermission($module . '.all')) {
+            }
+
+            $candidates = array_unique($candidates);
+
+            if (method_exists($authEmployee, 'hasPermission')) {
+                foreach ($candidates as $candidate) {
+                    if ($authEmployee->hasPermission($candidate)) {
                         return true;
                     }
                 }
             }
 
-            return false;
+            return $rolePermCodes->intersect(array_map('strtolower', $candidates))->isNotEmpty();
         };
 
-        $canMenuSo = $canPerm('menu.sales_order.view') || $canPerm('sales_order.view');
-        $canMenuPr = $canPerm('menu.pr.view') || $canPerm('pr.view');
-        $canMenuPo = $canPerm('menu.po.view') || $canPerm('po.view');
-        $canMenuPpic = $canPerm('menu.ppic.view') || $canPerm('ppic.view');
-        $canMenuQc = $canPerm('menu.qc.view') || $canPerm('qc.view');
-        $canMenuMaster = $canPerm('menu.master.view') || $canPerm('master.view');
-        $canMenuCurrencies = $canPerm('menu.currencies.view') || $canPerm('currencies.view') || $canMenuMaster;
-        $canMenuDept = $canPerm('menu.departments.view') || $canPerm('departments.view');
-        $canMenuEmp = $canPerm('menu.employees.view') || $canPerm('employees.view');
-        $canMenuRoles = $canPerm('menu.roles.view') || $canPerm('roles.view');
+        $canMenuDashboard  = $canPerm('menu.dashboard.view') || $canPerm('dashboard.view');
+        $canMenuSo         = $canPerm('menu.sales_order.view') || $canPerm('sales_order.view');
+        $canMenuPr         = $canPerm('menu.pr.view') || $canPerm('pr.view');
+        $canMenuPo         = $canPerm('menu.po.view') || $canPerm('po.view');
+        $canMenuPpic       = $canPerm('menu.ppic.view') || $canPerm('ppic.view');
+        $canMenuQc         = $canPerm('menu.qc.view') || $canPerm('qc.view');
+
+        $canMenuDept       = $canPerm('menu.departments.view') || $canPerm('departments.view');
+        $canMenuEmp        = $canPerm('menu.employees.view') || $canPerm('employees.view');
+        $canMenuRoles      = $canPerm('menu.roles.view') || $canPerm('roles.view');
+        $canMenuUnits      = $canPerm('menu.units.view') || $canPerm('units.view');
+        $canMenuCategories = $canPerm('menu.item_categories.view') || $canPerm('item_categories.view');
+        $canMenuItems      = $canPerm('menu.items.view') || $canPerm('items.view');
+        $canMenuBoms       = $canPerm('menu.boms.view') || $canPerm('boms.view');
+        $canMenuWorkCenter = $canPerm('menu.work_centers.view') || $canPerm('work_centers.view');
+        $canMenuCurrencies = $canPerm('menu.currencies.view') || $canPerm('currencies.view');
+        $canMenuQcParams   = $canPerm('menu.qc_parameters.view') || $canPerm('qc_parameters.view');
+        $canMenuSuppliers  = $canPerm('menu.suppliers.view') || $canPerm('suppliers.view');
+
+        $canCustomerMenu = \App\Support\PermissionGate::allows('customer', 'view')
+            || \App\Support\PermissionGate::allows('customers', 'view')
+            || $canPerm('menu.customers.view')
+            || $canPerm('customers.view');
+
+        $canShowItemBomGroup = $canMenuUnits
+            || $canMenuCategories
+            || $canMenuItems
+            || $canMenuBoms
+            || $canMenuWorkCenter
+            || $canMenuCurrencies
+            || $canMenuQcParams;
+
+        $canShowMasterGroup = $canCustomerMenu
+            || $canMenuSuppliers
+            || $canMenuDept
+            || $canMenuEmp
+            || $canMenuRoles
+            || $canShowItemBomGroup;
+
         $canApproveSoCreate = $canPerm('sales_order.create.approve');
         $canApproveAny = $canApproveSoCreate
             || $canPerm('sales_order.approve')
@@ -136,7 +227,9 @@
             'master/boms*',
             'master/work-centers*',
             'master/qc-parameters*',
-            'master/currencies*'
+            'master/currencies*',
+            'master/customers*',
+            'master/suppliers*'
         );
     @endphp
 
@@ -152,7 +245,15 @@
         x-transition:leave-end="opacity-0 scale-95"
         class="fixed bottom-5 right-5 z-[10000] max-w-sm w-full rounded-2xl bg-slate-900 text-white shadow-2xl border border-slate-700/70 p-4 flex items-start gap-3"
     >
-        <span class="mt-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 shrink-0"></span>
+        <span
+            class="mt-0.5 h-2.5 w-2.5 rounded-full shrink-0"
+            :class="{
+                'bg-emerald-400': toast.severity === 'success',
+                'bg-amber-400': toast.severity === 'warning',
+                'bg-rose-500': toast.severity === 'danger',
+                'bg-cyan-400': !toast.severity || toast.severity === 'info'
+            }"
+        ></span>
         <div class="flex-1 text-sm">
             <p class="font-semibold" x-text="toast.title"></p>
             <p class="text-slate-300 text-xs mt-0.5" x-text="toast.message"></p>
@@ -173,7 +274,7 @@
             class="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-sm lg:hidden"
         ></div>
 
-        {{-- Sidebar (Sticky Header & Footer, Scrollable Nav) --}}
+        {{-- Sidebar --}}
         <aside
             :class="[
                 mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
@@ -213,24 +314,28 @@
                 @scroll.passive="updateNavScrollState()"
                 class="inv-nav-scroll relative flex-1 min-h-0 overflow-y-auto overscroll-contain scroll-smooth px-3 py-4 pb-6 space-y-1.5 text-sm"
             >
+                @if ($canMenuDashboard)
                 <a
                     href="{{ $dashboardUrl }}"
+                    title="Dashboard"
                     class="flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-150 {{ $isDashboardActive ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30 font-medium' : 'text-slate-300 hover:bg-slate-800/70 hover:text-white' }}"
                 >
-                    <span class="w-5 text-center">◈</span>
+                    <span class="w-5 text-center shrink-0">◈</span>
                     <span x-show="!sidebarCollapsed" class="truncate">Dashboard</span>
                 </a>
+                @endif
 
                 {{-- Group 1: Marketing & SO --}}
                 @if ($canMenuSo)
                 <div class="pt-2" x-data="{ open: {{ request()->is('marketing*', 'sales-orders*') ? 'true' : 'false' }} }">
                     <button
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
+                        title="Marketing & SO"
                         class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
                     >
                         <span class="flex items-center gap-3">
-                            <span class="w-5 text-center text-cyan-400">◎</span>
-                            <span x-show="!sidebarCollapsed" class="font-medium">Marketing & SO</span>
+                            <span class="w-5 text-center text-cyan-400 shrink-0">◎</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium truncate">Marketing & SO</span>
                         </span>
                         <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
                             @if($pendingSoCount > 0)
@@ -242,13 +347,33 @@
                         </span>
                     </button>
                     <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-8 space-y-1">
-                        <a href="#" class="flex items-center justify-between px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">
-                            <span>Sales Order (SO)</span>
-                            @if($canApproveSoCreate)
-                                <span class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-emerald-500/20 text-emerald-300">APV SO</span>
-                            @endif
-                        </a>
+                        @if ($canMenuSo)
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('marketing.sales-orders.index') ? route('marketing.sales-orders.index') : '#' }}"
+                                title="Sales Order (SO)"
+                                class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('marketing.sales-orders.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="flex items-center gap-2 min-w-0">
+                                    <svg
+                                        class="w-4 h-4 shrink-0 {{ request()->routeIs('marketing.sales-orders.*') ? 'text-indigo-400' : 'text-cyan-400' }}"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="1.8"
+                                        viewBox="0 0 24 24"
+                                        aria-hidden="true"
+                                    >
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                                    </svg>
+                                    <span class="truncate">Sales Order (SO)</span>
+                                </span>
+                                @if($canApproveSoCreate)
+                                    <span class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-emerald-500/20 text-emerald-300 shrink-0">APV SO</span>
+                                @endif
+                            </a>
+                        @endif
+                        @if ($canMenuBoms)
                         <a href="{{ \Illuminate\Support\Facades\Route::has('master.boms.index') ? route('master.boms.index') : '#' }}" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Master BOM & Spec</a>
+                        @endif
                     </div>
                 </div>
                 @endif
@@ -258,11 +383,12 @@
                 <div x-data="{ open: {{ request()->is('ppic*', 'procurement*') ? 'true' : 'false' }} }">
                     <button
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
+                        title="PPIC & Pengadaan"
                         class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
                     >
                         <span class="flex items-center gap-3">
-                            <span class="w-5 text-center text-indigo-400">◫</span>
-                            <span x-show="!sidebarCollapsed" class="font-medium">PPIC & Pengadaan</span>
+                            <span class="w-5 text-center text-indigo-400 shrink-0">◫</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium truncate">PPIC & Pengadaan</span>
                         </span>
                         <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
                             @if($pendingPrCount > 0)
@@ -292,11 +418,12 @@
                 <div x-data="{ open: {{ request()->is('warehouses*', 'transfers*', 'opname*') ? 'true' : 'false' }} }">
                     <button
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
+                        title="Multi Gudang"
                         class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
                     >
                         <span class="flex items-center gap-3">
-                            <span class="w-5 text-center text-emerald-400">▣</span>
-                            <span x-show="!sidebarCollapsed" class="font-medium">Multi Gudang</span>
+                            <span class="w-5 text-center text-emerald-400 shrink-0">▣</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium truncate">Multi Gudang</span>
                         </span>
                         <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
                             @if($activeTransferCount > 0)
@@ -320,11 +447,12 @@
                 <div x-data="{ open: {{ request()->is('production*', 'qc*', 'fg*', 'deliveries*') ? 'true' : 'false' }} }">
                     <button
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
+                        title="Multi Produksi & FG"
                         class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
                     >
                         <span class="flex items-center gap-3">
-                            <span class="w-5 text-center text-fuchsia-400">⚙</span>
-                            <span x-show="!sidebarCollapsed" class="font-medium">Multi Produksi & FG</span>
+                            <span class="w-5 text-center text-fuchsia-400 shrink-0">⚙</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium truncate">Multi Produksi & FG</span>
                         </span>
                         <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
                             @if($activeWoCount > 0)
@@ -351,26 +479,49 @@
                 @endif
 
                 {{-- Group Master Data --}}
-                @if ($canMenuMaster || $canMenuCurrencies || $canMenuDept || $canMenuEmp || $canMenuRoles || $canMenuPpic || $canMenuQc)
+                @if ($canShowMasterGroup)
                 <div x-data="{ open: {{ (request()->is('master*') || $isItemBomProdOpen) ? 'true' : 'false' }} }">
                     <button
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
+                        title="Master Data"
                         class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
                     >
                         <span class="flex items-center gap-3">
-                            <span class="w-5 text-center text-sky-400">❖</span>
-                            <span x-show="!sidebarCollapsed" class="font-medium">Master Data</span>
+                            <span class="w-5 text-center text-sky-400 shrink-0">❖</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium truncate">Master Data</span>
                         </span>
                         <svg x-show="!sidebarCollapsed" class="w-4 h-4 transition-transform duration-200" :class="open && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
                         </svg>
                     </button>
                     <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-4 space-y-1">
+                        @if ($canCustomerMenu)
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('master.customers.index') ? route('master.customers.index') : '#' }}"
+                                title="Master Pelanggan"
+                                class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->routeIs('master.customers.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <svg class="w-4 h-4 mt-0.5 shrink-0 {{ request()->routeIs('master.customers.*') ? 'text-indigo-400' : 'text-cyan-300' }}" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
+                                </svg>
+                                <span class="leading-snug truncate">Master Pelanggan</span>
+                            </a>
+                        @endif
+                        @if ($canMenuSuppliers)
+                            <a
+                                href="{{ \Illuminate\Support\Facades\Route::has('master.suppliers.index') ? route('master.suppliers.index') : '#' }}"
+                                title="Master Supplier"
+                                class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->routeIs('master.suppliers.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <svg class="w-4 h-4 mt-0.5 shrink-0 {{ request()->routeIs('master.suppliers.*') ? 'text-indigo-400' : 'text-emerald-300' }}" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M8 17h8M8 17a2 2 0 11-4 0m4 0a2 2 0 104 0m4 0a2 2 0 11-4 0m4 0a2 2 0 104 0M3 7h11v10H3V7zm11 3h4l3 3v4h-7v-7z" />
+                                </svg>
+                                <span class="leading-snug truncate">Master Supplier</span>
+                            </a>
+                        @endif
+
                         @if ($canMenuDept)
-                        <a
-                            href="{{ \Illuminate\Support\Facades\Route::has('master.departments.index') ? route('master.departments.index') : '#' }}"
-                            class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/departments*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
-                        >
+                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.departments.index') ? route('master.departments.index') : '#' }}" class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/departments*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                             <svg class="w-4 h-4 mt-0.5 shrink-0 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/>
                             </svg>
@@ -378,10 +529,7 @@
                         </a>
                         @endif
                         @if ($canMenuEmp)
-                        <a
-                            href="{{ \Illuminate\Support\Facades\Route::has('master.employees.index') ? route('master.employees.index') : '#' }}"
-                            class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/employees*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
-                        >
+                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.employees.index') ? route('master.employees.index') : '#' }}" class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/employees*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                             <svg class="w-4 h-4 mt-0.5 shrink-0 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M5.121 17.804A13.937 13.937 0 0112 16c2.5 0 4.847.655 6.879 1.804M15 10a3 3 0 11-6 0 3 3 0 016 0zm6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
                             </svg>
@@ -389,10 +537,7 @@
                         </a>
                         @endif
                         @if ($canMenuRoles)
-                        <a
-                            href="{{ \Illuminate\Support\Facades\Route::has('master.roles.index') ? route('master.roles.index') : '#' }}"
-                            class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/roles*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
-                        >
+                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.roles.index') ? route('master.roles.index') : '#' }}" class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/roles*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                             <svg class="w-4 h-4 mt-0.5 shrink-0 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
                             </svg>
@@ -400,57 +545,49 @@
                         </a>
                         @endif
 
-                        {{-- Sub-grup: Item, BOM & Produksi di dalam Master Data --}}
-                        @if ($canMenuMaster || $canMenuCurrencies || $canMenuPpic || $canMenuQc)
+                        {{-- Sub-grup: Item, BOM & Produksi --}}
+                        @if ($canShowItemBomGroup)
                         <div class="pt-1.5 mt-1.5 border-t border-slate-800/70 space-y-0.5">
                             <p class="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">Item, BOM & Produksi</p>
 
-                            @if ($canMenuMaster || $canMenuPpic)
-                            <a
-                                href="{{ \Illuminate\Support\Facades\Route::has('master.units.index') ? route('master.units.index') : '#' }}"
-                                title="Satuan (UOM)"
-                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/units*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
-                            >
+                            @if ($canMenuUnits)
+                            <a href="{{ \Illuminate\Support\Facades\Route::has('master.units.index') ? route('master.units.index') : '#' }}" title="Satuan (UOM)" class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/units*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                                 <svg class="w-4 h-4 shrink-0 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M3 6h18M6 6v12m4-12v6m4-6v12m4-12v6M3 18h18"/>
                                 </svg>
                                 <span class="truncate">Satuan (UOM)</span>
                             </a>
-                            <a
-                                href="{{ \Illuminate\Support\Facades\Route::has('master.item-categories.index') ? route('master.item-categories.index') : '#' }}"
-                                title="Kategori Item"
-                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/item-categories*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
-                            >
+                            @endif
+
+                            @if ($canMenuCategories)
+                            <a href="{{ \Illuminate\Support\Facades\Route::has('master.item-categories.index') ? route('master.item-categories.index') : '#' }}" title="Kategori Item" class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/item-categories*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                                 <svg class="w-4 h-4 shrink-0 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/>
                                 </svg>
                                 <span class="truncate">Kategori Item</span>
                             </a>
-                            <a
-                                href="{{ \Illuminate\Support\Facades\Route::has('master.items.index') ? route('master.items.index') : '#' }}"
-                                title="Master Item / SKU"
-                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/items*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
-                            >
+                            @endif
+
+                            @if ($canMenuItems)
+                            <a href="{{ \Illuminate\Support\Facades\Route::has('master.items.index') ? route('master.items.index') : '#' }}" title="Master Item / SKU" class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/items*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                                 <svg class="w-4 h-4 shrink-0 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/>
                                 </svg>
                                 <span class="truncate">Master Item / SKU</span>
                             </a>
-                            <a
-                                href="{{ \Illuminate\Support\Facades\Route::has('master.boms.index') ? route('master.boms.index') : '#' }}"
-                                title="Bill of Materials (BOM)"
-                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/boms*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
-                            >
+                            @endif
+
+                            @if ($canMenuBoms)
+                            <a href="{{ \Illuminate\Support\Facades\Route::has('master.boms.index') ? route('master.boms.index') : '#' }}" title="Bill of Materials (BOM)" class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/boms*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                                 <svg class="w-4 h-4 shrink-0 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/>
                                 </svg>
                                 <span class="truncate">Bill of Materials (BOM)</span>
                             </a>
-                            <a
-                                href="{{ \Illuminate\Support\Facades\Route::has('master.work-centers.index') ? route('master.work-centers.index') : '#' }}"
-                                title="Work Center / Lini"
-                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/work-centers*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
-                            >
+                            @endif
+
+                            @if ($canMenuWorkCenter)
+                            <a href="{{ \Illuminate\Support\Facades\Route::has('master.work-centers.index') ? route('master.work-centers.index') : '#' }}" title="Work Center / Lini" class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/work-centers*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                                 <svg class="w-4 h-4 shrink-0 text-fuchsia-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
                                 </svg>
@@ -458,12 +595,8 @@
                             </a>
                             @endif
 
-                            @if ($canMenuCurrencies || $canMenuPpic)
-                            <a
-                                href="{{ \Illuminate\Support\Facades\Route::has('master.currencies.index') ? route('master.currencies.index') : '#' }}"
-                                title="Currency"
-                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/currencies*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
-                            >
+                            @if ($canMenuCurrencies)
+                            <a href="{{ \Illuminate\Support\Facades\Route::has('master.currencies.index') ? route('master.currencies.index') : '#' }}" title="Currency" class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/currencies*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                                 <svg class="w-4 h-4 shrink-0 text-amber-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
                                 </svg>
@@ -471,12 +604,8 @@
                             </a>
                             @endif
 
-                            @if ($canMenuMaster || $canMenuQc)
-                            <a
-                                href="{{ \Illuminate\Support\Facades\Route::has('master.qc-parameters.index') ? route('master.qc-parameters.index') : '#' }}"
-                                title="Standar QC"
-                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/qc-parameters*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
-                            >
+                            @if ($canMenuQcParams)
+                            <a href="{{ \Illuminate\Support\Facades\Route::has('master.qc-parameters.index') ? route('master.qc-parameters.index') : '#' }}" title="Standar QC" class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition {{ request()->is('master/qc-parameters*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
                                 <svg class="w-4 h-4 shrink-0 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
                                 </svg>
@@ -489,28 +618,90 @@
                 </div>
                 @endif
 
-                {{-- Approval Center --}}
-                @if ($canApproveAny)
-                <div class="pt-2 border-t border-slate-800/80">
-                    <a
-                        href="#"
-                        class="flex items-center justify-between px-3 py-2.5 rounded-xl text-slate-300 hover:bg-slate-800/70 hover:text-white transition"
+                {{-- Sidebar Workflow Notifications Panel --}}
+                <div class="pt-2 border-t border-slate-800/80" x-data="{ notifOpen: true }">
+                    <button
+                        type="button"
+                        @click="sidebarCollapsed ? toggleCollapse() : (notifOpen = !notifOpen)"
+                        title="Notifikasi Workflow"
+                        class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
                     >
-                        <span class="flex items-center gap-3">
-                            <span class="w-5 text-center text-amber-400">✓</span>
-                            <span x-show="!sidebarCollapsed" class="font-medium">Approval Center</span>
-                        </span>
-                        @if($pendingApprovalCount > 0)
-                            <span x-show="!sidebarCollapsed" class="px-2 py-0.5 text-xs font-semibold rounded-full bg-rose-500 text-white">
-                                {{ $pendingApprovalCount }}
+                        <span class="flex items-center gap-3 min-w-0">
+                            <span class="relative w-5 flex items-center justify-center text-indigo-400 shrink-0">
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="block h-4 w-4 shrink-0" aria-hidden="true">
+                                    <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+                                    <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+                                </svg>
+                                <span
+                                    x-cloak
+                                    x-show="sidebarCollapsed && unreadCount > 0"
+                                    class="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-500"
+                                ></span>
                             </span>
-                        @endif
-                    </a>
+                            <span x-show="!sidebarCollapsed" class="font-medium truncate">Notifikasi</span>
+                        </span>
+                        <span x-show="!sidebarCollapsed" class="flex items-center gap-1.5">
+                            <span
+                                x-cloak
+                                x-show="unreadCount > 0"
+                                x-text="unreadCount > 99 ? '99+' : unreadCount"
+                                class="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-rose-500 text-white"
+                            ></span>
+                            <svg class="w-4 h-4 transition-transform duration-200" :class="notifOpen && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                            </svg>
+                        </span>
+                    </button>
+
+                    <div x-show="notifOpen && !sidebarCollapsed" x-collapse class="mt-1.5 px-1 space-y-1.5">
+                        <div class="flex items-center justify-between px-2 text-[10px] text-slate-400">
+                            <button
+                                type="button"
+                                @click="if (unreadUrl) pollNotifications({ force: true });"
+                                class="hover:text-cyan-300 transition inline-flex items-center gap-1"
+                            >
+                                <span :class="isPolling && 'animate-spin'">↻</span>
+                                <span x-text="isPolling ? 'Sync...' : 'Refresh'"></span>
+                            </button>
+                            <button
+                                type="button"
+                                x-show="unreadCount > 0"
+                                @click="markAllRead()"
+                                class="text-indigo-400 hover:text-indigo-300 font-semibold transition"
+                            >Tandai dibaca</button>
+                        </div>
+
+                        <div class="max-h-52 overflow-y-auto inv-nav-scroll rounded-xl bg-slate-900/80 border border-slate-800/80 divide-y divide-slate-800/70">
+                            <template x-if="notifications.length === 0">
+                                <p class="px-3 py-3 text-[11px] text-slate-500 text-center">Belum ada notifikasi.</p>
+                            </template>
+                            <template x-for="item in notifications.slice(0, 6)" :key="'sb-' + item.id">
+                                <button
+                                    type="button"
+                                    @click="markRead(item)"
+                                    class="w-full text-left px-3 py-2 hover:bg-slate-800/70 transition flex items-start gap-2"
+                                    :class="!item.read_at && 'bg-indigo-500/10'"
+                                >
+                                    <span
+                                        class="mt-1 h-1.5 w-1.5 rounded-full shrink-0"
+                                        :class="item.read_at ? 'bg-slate-600' : (
+                                            item.severity === 'danger' ? 'bg-rose-500' :
+                                            item.severity === 'warning' ? 'bg-amber-400' :
+                                            item.severity === 'success' ? 'bg-emerald-400' : 'bg-indigo-400'
+                                        )"
+                                    ></span>
+                                    <div class="min-w-0 flex-1">
+                                        <p class="text-[11px] font-semibold text-slate-200 truncate" x-text="item.title"></p>
+                                        <p class="text-[10px] text-slate-400 line-clamp-2 mt-0.5" x-text="item.message"></p>
+                                    </div>
+                                </button>
+                            </template>
+                        </div>
+                    </div>
                 </div>
-                @endif
             </nav>
 
-            {{-- Sticky Footer User & Logout (Selalu Terlihat) --}}
+            {{-- Sticky Footer User & Logout --}}
             <div class="relative p-3 border-t border-slate-800/80 bg-slate-950/95 shrink-0 space-y-2">
                 <div
                     x-cloak
@@ -518,11 +709,7 @@
                     class="pointer-events-none -mt-9 mb-1 flex items-center justify-between px-2 py-1 rounded-lg bg-gradient-to-t from-slate-950 via-slate-950/90 to-transparent text-[10px] text-slate-400"
                 >
                     <span>Menu di bawah</span>
-                    <button
-                        type="button"
-                        @click="scrollNav('down')"
-                        class="pointer-events-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-200 hover:text-white"
-                    >
+                    <button type="button" @click="scrollNav('down')" class="pointer-events-auto inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-200 hover:text-white">
                         <span>↓</span>
                     </button>
                 </div>
@@ -540,19 +727,9 @@
                         </p>
                     </div>
                     @if ($hasAuthUser && \Illuminate\Support\Facades\Route::has('logout'))
-                        <form
-                            action="{{ $logoutUrl }}"
-                            method="POST"
-                            class="shrink-0"
-                            @submit="loggingOut = true"
-                        >
+                        <form action="{{ $logoutUrl }}" method="POST" class="shrink-0" @submit="loggingOut = true">
                             @csrf
-                            <button
-                                type="submit"
-                                :disabled="loggingOut"
-                                title="Keluar dari Sesi"
-                                class="h-8 w-8 rounded-lg border border-slate-700/80 bg-slate-950/70 text-slate-300 hover:text-white hover:bg-rose-600 hover:border-rose-500 flex items-center justify-center transition disabled:opacity-60"
-                            >
+                            <button type="submit" :disabled="loggingOut" title="Keluar dari Sesi" class="h-8 w-8 rounded-lg border border-slate-700/80 bg-slate-950/70 text-slate-300 hover:text-white hover:bg-rose-600 hover:border-rose-500 flex items-center justify-center transition disabled:opacity-60">
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
                                 </svg>
@@ -562,18 +739,9 @@
                 </div>
 
                 @if ($hasAuthUser && \Illuminate\Support\Facades\Route::has('logout'))
-                    <form
-                        action="{{ $logoutUrl }}"
-                        method="POST"
-                        x-show="!sidebarCollapsed"
-                        @submit="loggingOut = true"
-                    >
+                    <form action="{{ $logoutUrl }}" method="POST" x-show="!sidebarCollapsed" @submit="loggingOut = true">
                         @csrf
-                        <button
-                            type="submit"
-                            :disabled="loggingOut"
-                            class="w-full py-2 px-3 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-600 text-rose-200 hover:text-white text-xs font-semibold transition flex items-center justify-center gap-2 disabled:opacity-60"
-                        >
+                        <button type="submit" :disabled="loggingOut" class="w-full py-2 px-3 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-600 text-rose-200 hover:text-white text-xs font-semibold transition flex items-center justify-center gap-2 disabled:opacity-60">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
                             </svg>
@@ -581,11 +749,7 @@
                         </button>
                     </form>
                 @elseif (\Illuminate\Support\Facades\Route::has('login'))
-                    <a
-                        href="{{ $loginUrl }}"
-                        x-show="!sidebarCollapsed"
-                        class="w-full py-2 px-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-600 text-indigo-200 hover:text-white text-xs font-semibold transition flex items-center justify-center gap-2"
-                    >
+                    <a href="{{ $loginUrl }}" x-show="!sidebarCollapsed" class="w-full py-2 px-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-600 text-indigo-200 hover:text-white text-xs font-semibold transition flex items-center justify-center gap-2">
                         <span>Masuk Akun</span>
                     </a>
                 @endif
@@ -602,10 +766,7 @@
             {{-- Top Navbar --}}
             <header class="sticky top-0 z-30 h-16 shrink-0 bg-white/85 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 flex items-center justify-between gap-4">
                 <div class="flex items-center gap-3 min-w-0">
-                    <button
-                        @click="mobileOpen = true"
-                        class="lg:hidden h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100"
-                    >☰</button>
+                    <button @click="mobileOpen = true" class="lg:hidden h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100">☰</button>
                     <div class="truncate">
                         <h1 class="text-base sm:text-lg font-bold text-slate-900 truncate">@yield('page_title', 'Dashboard Inventory')</h1>
                         <p class="hidden sm:block text-xs text-slate-500 truncate">@yield('page_subtitle', 'Marketing · Multi Gudang · Multi Produksi')</p>
@@ -615,26 +776,26 @@
                 <div class="flex items-center gap-2 sm:gap-3">
                     <div class="hidden md:flex items-center bg-slate-100 rounded-xl px-3 py-1.5 border border-slate-200/70 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 transition">
                         <span class="text-slate-400 text-xs mr-2">⌕</span>
-                        <input
-                            type="text"
-                            placeholder="Cari SO, WO, SKU, No. BC..."
-                            class="bg-transparent text-xs text-slate-700 placeholder-slate-400 focus:outline-none w-48"
-                        >
+                        <input type="text" placeholder="Cari SO, WO, SKU, No. BC..." class="bg-transparent text-xs text-slate-700 placeholder-slate-400 focus:outline-none w-48">
                     </div>
 
-                    <div class="relative" x-data="{ open: false }" @click.outside="open = false">
+                    <div class="relative shrink-0" x-data="{ open: false }" @click.outside="open = false">
                         <button
-                            @click="open = !open"
-                            class="relative h-9 w-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center text-slate-600 transition"
+                            type="button"
+                            @click="open = !open; if (open && unreadUrl) pollNotifications({ force: true });"
+                            class="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition"
                             aria-label="Notifikasi"
+                            title="Notifikasi Workflow"
                         >
-                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.4-1.4A2 2 0 0118 14.2V11a6 0 10-12 0v3.2a2 2 0 01-.6 1.4L4 17h5m6 0a3 3 0 11-6 0h6z"/>
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="block h-[18px] w-[18px] shrink-0 overflow-visible" :class="unreadCount > 0 ? 'text-indigo-600' : 'text-slate-600'" aria-hidden="true">
+                                <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+                                <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
                             </svg>
                             <span
+                                x-cloak
                                 x-show="unreadCount > 0"
-                                x-text="unreadCount"
-                                class="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center"
+                                class="absolute -top-1 -right-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold leading-none text-white shadow-sm"
+                                x-text="unreadCount > 99 ? '99+' : unreadCount"
                             ></span>
                         </button>
 
@@ -647,25 +808,50 @@
                             x-transition:leave="transition ease-in duration-100"
                             x-transition:leave-start="opacity-100 scale-100"
                             x-transition:leave-end="opacity-0 scale-95"
-                            class="absolute right-0 mt-2 w-80 rounded-2xl bg-white shadow-xl border border-slate-200 overflow-hidden z-50"
+                            class="absolute right-0 mt-2 w-80 max-w-[92vw] rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden z-50"
                         >
-                            <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
-                                <span class="text-xs font-bold text-slate-800">Notifikasi Workflow</span>
-                                <span class="text-[11px] text-indigo-600 font-medium" x-text="unreadCount + ' belum dibaca'"></span>
+                            <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50">
+                                <div class="flex items-center gap-2">
+                                    <span class="text-xs font-bold text-slate-800">Notifikasi Workflow</span>
+                                    <span class="px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold" x-text="unreadCount"></span>
+                                </div>
+                                <button
+                                    type="button"
+                                    x-show="unreadCount > 0"
+                                    @click="markAllRead()"
+                                    class="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800"
+                                >Tandai dibaca</button>
                             </div>
-                            <div class="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                            <div class="max-h-80 overflow-y-auto divide-y divide-slate-100">
                                 <template x-if="notifications.length === 0">
-                                    <p class="p-4 text-xs text-slate-400 text-center">Belum ada notifikasi baru.</p>
+                                    <p class="p-5 text-xs text-slate-400 text-center">Belum ada notifikasi untuk akun Anda.</p>
                                 </template>
                                 <template x-for="item in notifications" :key="item.id">
                                     <button
+                                        type="button"
                                         @click="markRead(item)"
                                         class="w-full text-left px-4 py-3 hover:bg-slate-50 transition flex items-start gap-2.5"
+                                        :class="!item.read_at && 'bg-indigo-50/40'"
                                     >
-                                        <span class="mt-1.5 h-2 w-2 rounded-full shrink-0" :class="item.read_at ? 'bg-slate-300' : 'bg-indigo-600'"></span>
+                                        <span
+                                            class="mt-1.5 h-2 w-2 rounded-full shrink-0"
+                                            :class="item.read_at ? 'bg-slate-300' : (
+                                                item.severity === 'danger' ? 'bg-rose-600' :
+                                                item.severity === 'warning' ? 'bg-amber-500' :
+                                                item.severity === 'success' ? 'bg-emerald-500' : 'bg-indigo-600'
+                                            )"
+                                        ></span>
                                         <div class="min-w-0 flex-1">
-                                            <p class="text-xs font-semibold text-slate-800 truncate" x-text="item.title"></p>
-                                            <p class="text-[11px] text-slate-500 line-clamp-2" x-text="item.message"></p>
+                                            <div class="flex items-center justify-between gap-2">
+                                                <p class="text-xs font-semibold text-slate-800 truncate" x-text="item.title"></p>
+                                                <span
+                                                    x-show="item.module"
+                                                    class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-mono uppercase shrink-0"
+                                                    x-text="item.module"
+                                                ></span>
+                                            </div>
+                                            <p class="text-[11px] text-slate-500 line-clamp-2 mt-0.5" x-text="item.message"></p>
+                                            <p class="text-[10px] text-slate-400 font-mono mt-1" x-text="item.created_at || ''"></p>
                                         </div>
                                     </button>
                                 </template>
@@ -676,13 +862,8 @@
                     @if ($hasAuthUser && \Illuminate\Support\Facades\Route::has('logout'))
                         <form action="{{ $logoutUrl }}" method="POST" @submit="loggingOut = true">
                             @csrf
-                            <button
-                                type="submit"
-                                :disabled="loggingOut"
-                                class="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-slate-600 text-xs font-semibold inline-flex items-center gap-1.5 transition disabled:opacity-60"
-                                title="Logout"
-                            >
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <button type="submit" :disabled="loggingOut" class="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-slate-600 text-xs font-semibold inline-flex items-center gap-1.5 transition disabled:opacity-60" title="Logout">
+                                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/>
                                 </svg>
                                 <span class="hidden sm:inline" x-text="loggingOut ? 'Keluar...' : 'Logout'"></span>
@@ -710,14 +891,28 @@
                 loggingOut: false,
                 navCanScrollUp: false,
                 navCanScrollDown: false,
+                unreadUrl: config.unreadUrl || '',
+                markReadBaseUrl: config.markReadBaseUrl || '',
+                markAllReadUrl: config.markAllReadUrl || '',
                 unreadCount: config.initialUnread || 0,
+                approvalCount: config.initialApprovalCount || 0,
                 notifications: config.initialItems || [],
-                toast: { show: false, title: '', message: '' },
+                toast: { show: false, title: '', message: '', severity: 'info' },
+                pollIntervalMs: config.pollIntervalMs || 5000,
                 pollTimer: null,
+                isPolling: false,
+                _inFlight: false,
+                _toastTimer: null,
+                _seenToastIds: new Set(),
+                _broadcastChannel: null,
 
                 init() {
                     if (config.flashToast?.title) {
-                        this.notify(config.flashToast.title, config.flashToast.message || '');
+                        this.notify(
+                            config.flashToast.title,
+                            config.flashToast.message || '',
+                            config.flashToast.severity || 'success'
+                        );
                     }
 
                     this.$nextTick(() => this.updateNavScrollState());
@@ -729,9 +924,52 @@
                         document.body.classList.toggle('overflow-hidden', this.modalLocked);
                     });
 
-                    if (config.unreadUrl) {
-                        this.pollNotifications();
-                        this.pollTimer = setInterval(() => this.pollNotifications(), 30000);
+                    window.addEventListener('inv-alerts-refresh', () => {
+                        this.pollNotifications({ force: true });
+                        this._broadcastChannel?.postMessage({ type: 'refresh' });
+                    });
+
+                    if ('BroadcastChannel' in window) {
+                        this._broadcastChannel = new BroadcastChannel('inv_alerts_channel');
+                        this._broadcastChannel.onmessage = (event) => {
+                            if (event.data?.type === 'refresh') {
+                                this.pollNotifications({ force: true });
+                            }
+                        };
+                    }
+
+                    document.addEventListener('visibilitychange', () => {
+                        if (document.hidden) {
+                            this.stopPolling();
+                        } else {
+                            this.pollNotifications({ force: true });
+                            this.startPolling();
+                        }
+                    });
+
+                    window.addEventListener('online', () => {
+                        this.pollNotifications({ force: true });
+                    });
+
+                    window.addEventListener('beforeunload', () => {
+                        this.stopPolling();
+                        this._broadcastChannel?.close();
+                    });
+
+                    if (this.unreadUrl) {
+                        this.pollNotifications({ force: true });
+                        this.startPolling();
+                    }
+                },
+                startPolling() {
+                    this.stopPolling();
+                    if (!this.unreadUrl || document.hidden) return;
+                    this.pollTimer = setInterval(() => this.pollNotifications(), this.pollIntervalMs);
+                },
+                stopPolling() {
+                    if (this.pollTimer) {
+                        clearInterval(this.pollTimer);
+                        this.pollTimer = null;
                     }
                 },
                 updateNavScrollState() {
@@ -751,39 +989,112 @@
                     localStorage.setItem('inv_sidebar_collapsed', this.sidebarCollapsed ? '1' : '0');
                     this.$nextTick(() => this.updateNavScrollState());
                 },
-                notify(title, message) {
-                    this.toast = { show: true, title, message };
+                notify(title, message, severity = 'info') {
+                    this.toast = { show: true, title, message, severity };
                     clearTimeout(this._toastTimer);
-                    this._toastTimer = setTimeout(() => { this.toast.show = false; }, 4000);
+                    this._toastTimer = setTimeout(() => { this.toast.show = false; }, 4500);
                 },
-                async pollNotifications() {
+                async pollNotifications({ force = false } = {}) {
+                    if (!this.unreadUrl || this._inFlight) return;
+                    if (!force && document.hidden) return;
+
+                    this._inFlight = true;
+                    this.isPolling = true;
+
                     try {
-                        const res = await fetch(config.unreadUrl, { headers: { 'Accept': 'application/json' } });
+                        const sep = this.unreadUrl.includes('?') ? '&' : '?';
+                        const url = `${this.unreadUrl}${sep}_t=${Date.now()}`;
+                        const res = await fetch(url, {
+                            headers: {
+                                'Accept': 'application/json',
+                                'X-Requested-With': 'XMLHttpRequest',
+                            },
+                            credentials: 'same-origin',
+                            cache: 'no-store',
+                        });
                         if (!res.ok) return;
+
                         const data = await res.json();
-                        const prev = this.unreadCount;
-                        this.unreadCount = data.count ?? 0;
-                        this.notifications = data.items ?? [];
-                        if (this.unreadCount > prev && prev > 0) {
-                            this.notify('Update Approval / Stok', 'Ada notifikasi workflow baru.');
+                        const prevUnread = this.unreadCount;
+                        const items = data.items ?? data.notifications ?? data.data ?? [];
+
+                        this.unreadCount = Number(data.unread_count ?? data.unreadCount ?? data.count ?? 0);
+                        if (data.pending_approval_count !== undefined) {
+                            this.approvalCount = Number(data.pending_approval_count);
                         }
-                    } catch (_) {}
+                        this.notifications = Array.isArray(items) ? items : [];
+
+                        const toasts = Array.isArray(data.toasts) ? data.toasts : [];
+                        const unseenToast = toasts.find((t) => {
+                            const key = t.id ?? `${t.title}|${t.message}`;
+                            if (this._seenToastIds.has(key)) return false;
+                            this._seenToastIds.add(key);
+                            return true;
+                        });
+
+                        if (unseenToast) {
+                            this.notify(unseenToast.title, unseenToast.message || '', unseenToast.severity || 'info');
+                        } else if (this.unreadCount > prevUnread && prevUnread >= 0 && !force) {
+                            const newest = this.notifications.find((n) => !n.read_at);
+                            if (newest) {
+                                const key = newest.id ?? `${newest.title}|${newest.message}`;
+                                if (!this._seenToastIds.has(key)) {
+                                    this._seenToastIds.add(key);
+                                    this.notify(newest.title, newest.message || '', newest.severity || 'info');
+                                }
+                            }
+                        }
+                    } catch (_) {
+                    } finally {
+                        this._inFlight = false;
+                        this.isPolling = false;
+                    }
                 },
                 async markRead(item) {
-                    item.read_at = new Date().toISOString();
-                    this.unreadCount = Math.max(0, this.unreadCount - 1);
-                    if (!config.markReadBaseUrl) {
-                        if (item.url) window.location.href = item.url;
+                    const targetUrl = item.action_url || item.url || '';
+                    if (!item.read_at) {
+                        item.read_at = new Date().toISOString();
+                        this.unreadCount = Math.max(0, this.unreadCount - 1);
+                    }
+                    if (!this.markReadBaseUrl) {
+                        if (targetUrl) window.location.href = targetUrl;
                         return;
                     }
                     const token = document.querySelector('meta[name="csrf-token"]')?.content;
                     try {
-                        await fetch(`${config.markReadBaseUrl}/${item.id}/read`, {
+                        await fetch(`${this.markReadBaseUrl}/${item.id}/read`, {
                             method: 'POST',
-                            headers: { 'X-CSRF-TOKEN': token, 'Accept': 'application/json' },
+                            headers: {
+                                'X-CSRF-TOKEN': token,
+                                'Accept': 'application/json',
+                                'X-Requested-With': 'XMLHttpRequest',
+                            },
+                            credentials: 'same-origin',
                         });
+                        this._broadcastChannel?.postMessage({ type: 'refresh' });
                     } catch (_) {}
-                    if (item.url) window.location.href = item.url;
+                    if (targetUrl) window.location.href = targetUrl;
+                },
+                async markAllRead() {
+                    if (!this.markAllReadUrl) return;
+                    const token = document.querySelector('meta[name="csrf-token"]')?.content;
+                    try {
+                        const res = await fetch(this.markAllReadUrl, {
+                            method: 'POST',
+                            headers: {
+                                'X-CSRF-TOKEN': token,
+                                'Accept': 'application/json',
+                                'X-Requested-With': 'XMLHttpRequest',
+                            },
+                            credentials: 'same-origin',
+                        });
+                        if (res.ok) {
+                            const nowIso = new Date().toISOString();
+                            this.notifications.forEach((n) => { n.read_at = nowIso; });
+                            this.unreadCount = 0;
+                            this._broadcastChannel?.postMessage({ type: 'refresh' });
+                        }
+                    } catch (_) {}
                 },
             };
         }

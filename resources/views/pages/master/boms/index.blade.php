@@ -5,6 +5,66 @@
 @section('page_subtitle', 'Struktur komponen, rasio pemakaian & persentase scrap/allowance')
 
 @section('content')
+@php
+    $authUser = auth()->user();
+    $authEmp = $authUser instanceof \App\Models\Employee
+        ? $authUser
+        : ($authUser?->employee ?? $authUser);
+
+    if ($authEmp && method_exists($authEmp, 'loadMissing')) {
+        $authEmp->loadMissing('jobLevel.roles.permissions');
+    }
+
+    $hasBomPerm = function (string $action) use ($authEmp, $abilities): bool {
+        if (isset($abilities) && array_key_exists($action, $abilities)) {
+            if ((bool) $abilities[$action]) {
+                return true;
+            }
+        }
+        if (
+            \App\Support\PermissionGate::allows('bom', $action)
+            || \App\Support\PermissionGate::allows('boms', $action)
+        ) {
+            return true;
+        }
+        if (! $authEmp) {
+            return false;
+        }
+        if (method_exists($authEmp, 'hasRole') && $authEmp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'    => ['menu.boms.view', 'boms.view', 'bom.view', 'boms.all', 'bom.all', 'menu.master.view'],
+            'create'  => ['boms.create', 'bom.create', 'boms.all', 'bom.all'],
+            'update'  => ['boms.update', 'bom.update', 'boms.all', 'bom.all'],
+            'approve' => ['boms.approve', 'bom.approve', 'boms.update', 'bom.update', 'boms.all', 'bom.all'],
+            'delete'  => ['boms.delete', 'bom.delete', 'boms.all', 'bom.all'],
+            default   => ["boms.{$action}", "bom.{$action}", 'boms.all', 'bom.all'],
+        };
+
+        if (method_exists($authEmp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($authEmp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        $roleCodes = collect($authEmp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    };
+
+    $canCreateBom  = $hasBomPerm('create');
+    $canUpdateBom  = $hasBomPerm('update');
+    $canApproveBom = $hasBomPerm('approve');
+    $canDeleteBom  = $hasBomPerm('delete');
+@endphp
+
 <div x-data="bomPage({ items: @js($items), units: @js($units) })" class="space-y-5">
     <div class="flex flex-wrap justify-between gap-3 bg-white rounded-2xl border p-4 shadow-sm">
         <form method="GET" class="flex gap-2">
@@ -12,11 +72,11 @@
             <button type="submit" class="px-3.5 py-2 rounded-xl border text-xs font-semibold hover:bg-slate-50">Cari</button>
         </form>
 
-        @canAction('bom', 'create')
+        @if ($canCreateBom)
             <button type="button" @click="open = true" class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 text-white text-xs font-semibold shadow-sm hover:opacity-95">
                 + Buat BOM
             </button>
-        @endcanAction
+        @endif
     </div>
 
     @foreach ($boms as $bom)
@@ -33,45 +93,41 @@
                 <div class="flex items-center gap-3">
                     <span class="font-mono text-xs text-emerald-300">{{ number_format($bom->output_qty, 2) }} {{ $bom->unit?->code }}</span>
 
-                    @canAction('bom', 'approve')
-                        @if (! $bom->is_active && \Illuminate\Support\Facades\Route::has('master.boms.approve'))
-                            <form action="{{ route('master.boms.approve', $bom) }}" method="POST" class="inline">
-                                @csrf
-                                <button type="submit" class="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 text-xs font-semibold">
-                                    Approve
-                                </button>
-                            </form>
-                        @endif
-                    @endcanAction
-
-                    @canAction('bom', 'update')
-                        @if (\Illuminate\Support\Facades\Route::has('master.boms.update'))
-                            <button
-                                type="button"
-                                @click="openEdit(@js([
-                                    'id' => $bom->id,
-                                    'bom_code' => $bom->bom_code,
-                                    'version' => $bom->version,
-                                    'output_qty' => (float) $bom->output_qty,
-                                    'unit_id' => $bom->unit_id,
-                                    'notes' => $bom->notes,
-                                    'is_active' => (bool) $bom->is_active,
-                                    'url' => route('master.boms.update', $bom),
-                                ]))"
-                                class="px-2.5 py-1 rounded-lg bg-white/10 text-white hover:bg-white/20 text-xs font-semibold"
-                            >
-                                Edit
+                    @if ($canApproveBom && ! $bom->is_active && \Illuminate\Support\Facades\Route::has('master.boms.approve'))
+                        <form action="{{ route('master.boms.approve', $bom) }}" method="POST" class="inline">
+                            @csrf
+                            <button type="submit" class="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 text-xs font-semibold">
+                                Approve
                             </button>
-                        @endif
-                    @endcanAction
+                        </form>
+                    @endif
 
-                    @canAction('bom', 'delete')
+                    @if ($canUpdateBom && \Illuminate\Support\Facades\Route::has('master.boms.update'))
+                        <button
+                            type="button"
+                            @click="openEdit(@js([
+                                'id' => $bom->id,
+                                'bom_code' => $bom->bom_code,
+                                'version' => $bom->version,
+                                'output_qty' => (float) $bom->output_qty,
+                                'unit_id' => $bom->unit_id,
+                                'notes' => $bom->notes,
+                                'is_active' => (bool) $bom->is_active,
+                                'url' => route('master.boms.update', $bom),
+                            ]))"
+                            class="px-2.5 py-1 rounded-lg bg-white/10 text-white hover:bg-white/20 text-xs font-semibold"
+                        >
+                            Edit
+                        </button>
+                    @endif
+
+                    @if ($canDeleteBom)
                         <form action="{{ route('master.boms.destroy', $bom) }}" method="POST" class="inline" onsubmit="return confirm('Hapus BOM?')">
                             @csrf
                             @method('DELETE')
                             <button type="submit" class="text-rose-300 hover:text-rose-200 text-xs font-semibold">Hapus</button>
                         </form>
-                    @endcanAction
+                    @endif
                 </div>
             </div>
 
@@ -97,11 +153,13 @@
                     @endforeach
                 </tbody>
             </table>
+            @include('partials.pagination', ['paginator' => $boms, 'showPerPage' => true])
         </div>
+         
     @endforeach
 
     {{-- Modal Buat BOM --}}
-    @canAction('bom', 'create')
+    @if ($canCreateBom)
     <template x-teleport="body">
         <div x-cloak x-show="open" class="inv-modal-backdrop flex items-center justify-center p-4 overflow-y-auto">
             <div @click.outside="open = false" class="bg-white rounded-2xl max-w-3xl w-full overflow-hidden shadow-2xl text-xs my-auto">
@@ -141,10 +199,10 @@
             </div>
         </div>
     </template>
-    @endcanAction
+    @endif
 
     {{-- Modal Edit BOM --}}
-    @canAction('bom', 'update')
+    @if ($canUpdateBom)
     <template x-teleport="body">
         <div x-cloak x-show="editModal.open" class="inv-modal-backdrop flex items-center justify-center p-4 overflow-y-auto">
             <div @click.outside="editModal.open = false" class="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl text-xs my-auto">
@@ -180,7 +238,7 @@
             </div>
         </div>
     </template>
-    @endcanAction
+    @endif
 </div>
 <script>
 function bomPage(cfg) {

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Master;
 
 use App\Http\Controllers\Controller;
+use App\Models\Employee;
 use App\Models\Item;
 use App\Models\ItemCategory;
 use App\Models\Unit;
@@ -14,9 +15,56 @@ use Illuminate\View\View;
 
 class ItemController extends Controller
 {
+    private function canItem(string $action): bool
+    {
+        if (
+            PermissionGate::allows('item', $action)
+            || PermissionGate::allows('items', $action)
+        ) {
+            return true;
+        }
+
+        $user = auth()->user();
+        $emp = $user instanceof Employee ? $user : ($user?->employee ?? $user);
+        if (! $emp) {
+            return false;
+        }
+
+        if (method_exists($emp, 'hasRole') && $emp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.items.view', 'items.view', 'item.view', 'items.all', 'item.all', 'menu.master.view', 'menu.ppic.view'],
+            'create' => ['items.create', 'item.create', 'items.all', 'item.all'],
+            'update' => ['items.update', 'item.update', 'items.all', 'item.all'],
+            'delete' => ['items.delete', 'item.delete', 'items.all', 'item.all'],
+            default  => ["items.{$action}", "item.{$action}", 'items.all', 'item.all'],
+        };
+
+        if (method_exists($emp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($emp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        if (method_exists($emp, 'loadMissing')) {
+            $emp->loadMissing('jobLevel.roles.permissions');
+        }
+
+        $roleCodes = collect($emp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($role) => $role->permissions ?? collect())
+            ->map(fn ($perm) => strtolower((string) ($perm->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    }
+
     public function index(Request $request): View
     {
-        abort_unless(PermissionGate::allows('item', 'view'), 403, 'Anda tidak memiliki hak akses View Item.');
+        abort_unless($this->canItem('view'), 403, 'Anda tidak memiliki hak akses View Item.');
 
         $search = trim((string) $request->get('q', ''));
         $type = strtoupper((string) $request->get('type', 'ALL'));
@@ -47,12 +95,19 @@ class ItemController extends Controller
             'active' => Item::where('is_active', true)->count(),
         ];
 
-        return view('pages.master.items.index', compact('items', 'categories', 'units', 'search', 'type', 'stats'));
+        $abilities = [
+            'view'   => true,
+            'create' => $this->canItem('create'),
+            'update' => $this->canItem('update'),
+            'delete' => $this->canItem('delete'),
+        ];
+
+        return view('pages.master.items.index', compact('items', 'categories', 'units', 'search', 'type', 'stats', 'abilities'));
     }
 
     public function store(Request $request): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('item', 'create'), 403, 'Anda tidak memiliki hak akses Create Item.');
+        abort_unless($this->canItem('create'), 403, 'Anda tidak memiliki hak akses Create Item.');
 
         $data = $request->validate([
             'sku' => ['required', 'string', 'max:60', 'unique:items,sku'],
@@ -77,7 +132,7 @@ class ItemController extends Controller
 
     public function update(Request $request, Item $item): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('item', 'update'), 403, 'Anda tidak memiliki hak akses Update Item.');
+        abort_unless($this->canItem('update'), 403, 'Anda tidak memiliki hak akses Update Item.');
 
         $data = $request->validate([
             'sku' => ['required', 'string', 'max:60', Rule::unique('items', 'sku')->ignore($item->id)],
@@ -102,7 +157,7 @@ class ItemController extends Controller
 
     public function destroy(Item $item): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('item', 'delete'), 403, 'Anda tidak memiliki hak akses Delete Item.');
+        abort_unless($this->canItem('delete'), 403, 'Anda tidak memiliki hak akses Delete Item.');
 
         $item->delete();
 

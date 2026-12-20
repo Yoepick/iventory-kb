@@ -6,9 +6,61 @@
 
 @section('content')
 @php
-    $canCreateCurrency = \App\Support\PermissionGate::allows('currency', 'create');
-    $canUpdateCurrency = \App\Support\PermissionGate::allows('currency', 'update');
-    $canDeleteCurrency = \App\Support\PermissionGate::allows('currency', 'delete');
+    $authUser = auth()->user();
+    $authEmp = $authUser instanceof \App\Models\Employee
+        ? $authUser
+        : ($authUser?->employee ?? $authUser);
+
+    if ($authEmp && method_exists($authEmp, 'loadMissing')) {
+        $authEmp->loadMissing('jobLevel.roles.permissions');
+    }
+
+    $hasCurrencyPerm = function (string $action) use ($authEmp, $abilities): bool {
+        if (isset($abilities) && array_key_exists($action, $abilities)) {
+            if ((bool) $abilities[$action]) {
+                return true;
+            }
+        }
+        if (
+            \App\Support\PermissionGate::allows('currency', $action)
+            || \App\Support\PermissionGate::allows('currencies', $action)
+        ) {
+            return true;
+        }
+        if (! $authEmp) {
+            return false;
+        }
+        if (method_exists($authEmp, 'hasRole') && $authEmp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.currencies.view', 'currencies.view', 'currency.view', 'currencies.all', 'currency.all', 'menu.master.view'],
+            'create' => ['currencies.create', 'currency.create', 'currencies.all', 'currency.all'],
+            'update' => ['currencies.update', 'currency.update', 'currencies.all', 'currency.all'],
+            'delete' => ['currencies.delete', 'currency.delete', 'currencies.all', 'currency.all'],
+            default  => ["currencies.{$action}", "currency.{$action}", 'currencies.all', 'currency.all'],
+        };
+
+        if (method_exists($authEmp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($authEmp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        $roleCodes = collect($authEmp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    };
+
+    $canCreateCurrency = $hasCurrencyPerm('create');
+    $canUpdateCurrency = $hasCurrencyPerm('update');
+    $canDeleteCurrency = $hasCurrencyPerm('delete');
 @endphp
 
 <div
@@ -176,6 +228,7 @@
                 @endforelse
             </tbody>
         </table>
+         @include('partials.pagination', ['paginator' => $currencies, 'showPerPage' => true])
     </div>
 
     {{-- Modal Create / Edit --}}

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Master;
 use App\Http\Controllers\Controller;
 use App\Models\BomHeader;
 use App\Models\BomItem;
+use App\Models\Employee;
 use App\Models\Item;
 use App\Models\Unit;
 use App\Support\PermissionGate;
@@ -15,9 +16,57 @@ use Illuminate\View\View;
 
 class BomController extends Controller
 {
+    private function canBom(string $action): bool
+    {
+        if (
+            PermissionGate::allows('bom', $action)
+            || PermissionGate::allows('boms', $action)
+        ) {
+            return true;
+        }
+
+        $user = auth()->user();
+        $emp = $user instanceof Employee ? $user : ($user?->employee ?? $user);
+        if (! $emp) {
+            return false;
+        }
+
+        if (method_exists($emp, 'hasRole') && $emp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'    => ['menu.boms.view', 'boms.view', 'bom.view', 'boms.all', 'bom.all', 'menu.master.view'],
+            'create'  => ['boms.create', 'bom.create', 'boms.all', 'bom.all'],
+            'update'  => ['boms.update', 'bom.update', 'boms.all', 'bom.all'],
+            'approve' => ['boms.approve', 'bom.approve', 'boms.update', 'bom.update', 'boms.all', 'bom.all'],
+            'delete'  => ['boms.delete', 'bom.delete', 'boms.all', 'bom.all'],
+            default   => ["boms.{$action}", "bom.{$action}", 'boms.all', 'bom.all'],
+        };
+
+        if (method_exists($emp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($emp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        if (method_exists($emp, 'loadMissing')) {
+            $emp->loadMissing('jobLevel.roles.permissions');
+        }
+
+        $roleCodes = collect($emp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($role) => $role->permissions ?? collect())
+            ->map(fn ($perm) => strtolower((string) ($perm->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    }
+
     public function index(Request $request): View
     {
-        abort_unless(PermissionGate::allows('bom', 'view'), 403, 'Anda tidak memiliki hak akses View BOM.');
+        abort_unless($this->canBom('view'), 403, 'Anda tidak memiliki hak akses View BOM.');
 
         $search = trim((string) $request->get('q', ''));
 
@@ -40,12 +89,20 @@ class BomController extends Controller
             'components' => BomItem::count(),
         ];
 
-        return view('pages.master.boms.index', compact('boms', 'items', 'units', 'search', 'stats'));
+        $abilities = [
+            'view'    => true,
+            'create'  => $this->canBom('create'),
+            'update'  => $this->canBom('update'),
+            'approve' => $this->canBom('approve'),
+            'delete'  => $this->canBom('delete'),
+        ];
+
+        return view('pages.master.boms.index', compact('boms', 'items', 'units', 'search', 'stats', 'abilities'));
     }
 
     public function store(Request $request): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('bom', 'create'), 403, 'Anda tidak memiliki hak akses Create BOM.');
+        abort_unless($this->canBom('create'), 403, 'Anda tidak memiliki hak akses Create BOM.');
 
         $data = $request->validate([
             'bom_code' => ['required', 'string', 'max:50', 'unique:bom_headers,bom_code'],
@@ -89,7 +146,7 @@ class BomController extends Controller
 
     public function update(Request $request, BomHeader $bom): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('bom', 'update'), 403, 'Anda tidak memiliki hak akses Update BOM.');
+        abort_unless($this->canBom('update'), 403, 'Anda tidak memiliki hak akses Update BOM.');
 
         $data = $request->validate([
             'version' => ['required', 'string', 'max:20'],
@@ -112,7 +169,7 @@ class BomController extends Controller
 
     public function approve(BomHeader $bom): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('bom', 'approve'), 403, 'Anda tidak memiliki hak akses Approve BOM.');
+        abort_unless($this->canBom('approve'), 403, 'Anda tidak memiliki hak akses Approve BOM.');
 
         $bom->update(['is_active' => true]);
 
@@ -121,7 +178,7 @@ class BomController extends Controller
 
     public function destroy(BomHeader $bom): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('bom', 'delete'), 403, 'Anda tidak memiliki hak akses Delete BOM.');
+        abort_unless($this->canBom('delete'), 403, 'Anda tidak memiliki hak akses Delete BOM.');
 
         $bom->delete();
 

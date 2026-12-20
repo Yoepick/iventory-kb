@@ -6,9 +6,56 @@
 
 @section('content')
 @php
-    $canCreateItem = \App\Support\PermissionGate::allows('item', 'create');
-    $canUpdateItem = \App\Support\PermissionGate::allows('item', 'update');
-    $canDeleteItem = \App\Support\PermissionGate::allows('item', 'delete');
+    $authUser = auth()->user();
+    $authEmp = $authUser instanceof \App\Models\Employee
+        ? $authUser
+        : ($authUser?->employee ?? $authUser);
+
+    if ($authEmp && method_exists($authEmp, 'loadMissing')) {
+        $authEmp->loadMissing('jobLevel.roles.permissions');
+    }
+
+    $hasItemPerm = function (string $action) use ($authEmp): bool {
+        if (
+            \App\Support\PermissionGate::allows('item', $action)
+            || \App\Support\PermissionGate::allows('items', $action)
+        ) {
+            return true;
+        }
+        if (! $authEmp) {
+            return false;
+        }
+        if (method_exists($authEmp, 'hasRole') && $authEmp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.items.view', 'items.view', 'item.view', 'items.all', 'item.all', 'menu.master.view', 'menu.ppic.view'],
+            'create' => ['items.create', 'item.create', 'items.all', 'item.all'],
+            'update' => ['items.update', 'item.update', 'items.all', 'item.all'],
+            'delete' => ['items.delete', 'item.delete', 'items.all', 'item.all'],
+            default  => ["items.{$action}", "item.{$action}", 'items.all', 'item.all'],
+        };
+
+        if (method_exists($authEmp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($authEmp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        $roleCodes = collect($authEmp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    };
+
+    $canCreateItem = $hasItemPerm('create');
+    $canUpdateItem = $hasItemPerm('update');
+    $canDeleteItem = $hasItemPerm('delete');
 @endphp
 
 <div x-data="{ open: false, isEdit: false, action: @js(route('master.items.store')), form: { sku: '', name: '', hs_code: '', category_id: '{{ $categories->first()?->id }}', unit_id: '{{ $units->first()?->id }}', item_type: 'RAW_MATERIAL', min_stock: 0, reorder_point: 0, standard_cost: 0, is_active: true } }" class="space-y-5">
@@ -83,6 +130,7 @@
                 @endforeach
             </tbody>
         </table>
+           @include('partials.pagination', ['paginator' => $items, 'showPerPage' => true])
     </div>
 
     @if ($canCreateItem || $canUpdateItem)

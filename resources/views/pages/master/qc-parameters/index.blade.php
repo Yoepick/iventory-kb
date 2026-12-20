@@ -6,9 +6,56 @@
 
 @section('content')
 @php
-    $canCreateQc = \App\Support\PermissionGate::allows('qc_parameter', 'create');
-    $canUpdateQc = \App\Support\PermissionGate::allows('qc_parameter', 'update');
-    $canDeleteQc = \App\Support\PermissionGate::allows('qc_parameter', 'delete');
+    $authUser = auth()->user();
+    $authEmp = $authUser instanceof \App\Models\Employee
+        ? $authUser
+        : ($authUser?->employee ?? $authUser);
+
+    if ($authEmp && method_exists($authEmp, 'loadMissing')) {
+        $authEmp->loadMissing('jobLevel.roles.permissions');
+    }
+
+    $hasQcPerm = function (string $action) use ($authEmp): bool {
+        if (
+            \App\Support\PermissionGate::allows('qc_parameter', $action)
+            || \App\Support\PermissionGate::allows('qc_parameters', $action)
+        ) {
+            return true;
+        }
+        if (! $authEmp) {
+            return false;
+        }
+        if (method_exists($authEmp, 'hasRole') && $authEmp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.qc_parameters.view', 'qc_parameters.view', 'qc_parameter.view', 'qc_parameters.all', 'qc_parameter.all', 'menu.master.view', 'menu.qc.view'],
+            'create' => ['qc_parameters.create', 'qc_parameter.create', 'qc_parameters.all', 'qc_parameter.all'],
+            'update' => ['qc_parameters.update', 'qc_parameter.update', 'qc_parameters.all', 'qc_parameter.all'],
+            'delete' => ['qc_parameters.delete', 'qc_parameter.delete', 'qc_parameters.all', 'qc_parameter.all'],
+            default  => ["qc_parameters.{$action}", "qc_parameter.{$action}", 'qc_parameters.all', 'qc_parameter.all'],
+        };
+
+        if (method_exists($authEmp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($authEmp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        $roleCodes = collect($authEmp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    };
+
+    $canCreateQc = $hasQcPerm('create');
+    $canUpdateQc = $hasQcPerm('update');
+    $canDeleteQc = $hasQcPerm('delete');
 @endphp
 
 <div x-data="{ open: false, isEdit: false, action: @js(route('master.qc-parameters.store')), form: { code: '', name: '', item_id: '', stage: 'INCOMING', pass_criteria: '', reject_criteria: '', scrap_criteria: '', tolerance_percent: 1, is_active: true } }" class="space-y-5">
@@ -66,6 +113,7 @@
                 </div>
             </div>
         @endforeach
+         @include('partials.pagination', ['paginator' => $qcParameters, 'showPerPage' => true])
     </div>
 
     @if ($canCreateQc || $canUpdateQc)

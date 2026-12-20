@@ -12,9 +12,46 @@ use Illuminate\View\View;
 
 class UnitController extends Controller
 {
+    private function canUnit(string $action): bool
+    {
+        if (PermissionGate::allows('unit', $action) || PermissionGate::allows('units', $action)) {
+            return true;
+        }
+
+        $user = auth()->user();
+        $emp = $user instanceof \App\Models\Employee ? $user : ($user?->employee ?? $user);
+        if (! $emp) {
+            return false;
+        }
+
+        if (method_exists($emp, 'hasRole') && $emp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        if (! method_exists($emp, 'hasPermission')) {
+            return false;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.units.view', 'units.view', 'units.all', 'unit.all', 'menu.master.view'],
+            'create' => ['units.create', 'unit.create', 'units.all', 'unit.all'],
+            'update' => ['units.update', 'unit.update', 'units.all', 'unit.all'],
+            'delete' => ['units.delete', 'unit.delete', 'units.all', 'unit.all'],
+            default  => ["units.{$action}", "unit.{$action}", 'units.all', 'unit.all'],
+        };
+
+        foreach ($codes as $code) {
+            if ($emp->hasPermission($code)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public function index(Request $request): View
     {
-        abort_unless(PermissionGate::allows('unit', 'view'), 403, 'Anda tidak memiliki hak akses View UOM.');
+        abort_unless($this->canUnit('view'), 403, 'Anda tidak memiliki hak akses View UOM.');
 
         $search = trim((string) $request->get('q', ''));
 
@@ -34,12 +71,19 @@ class UnitController extends Controller
             'converted' => Unit::where('conversion_factor', '!=', 1)->count(),
         ];
 
-        return view('pages.master.units.index', compact('units', 'search', 'stats'));
+        $abilities = [
+            'view' => true,
+            'create' => $this->canUnit('create'),
+            'update' => $this->canUnit('update'),
+            'delete' => $this->canUnit('delete'),
+        ];
+
+        return view('pages.master.units.index', compact('units', 'search', 'stats', 'abilities'));
     }
 
     public function store(Request $request): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('unit', 'create'), 403, 'Anda tidak memiliki hak akses Create UOM.');
+        abort_unless($this->canUnit('create'), 403, 'Anda tidak memiliki hak akses Create UOM.');
 
         $data = $request->validate([
             'code' => ['required', 'string', 'max:20', 'unique:units,code'],
@@ -62,7 +106,7 @@ class UnitController extends Controller
 
     public function update(Request $request, Unit $unit): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('unit', 'update'), 403, 'Anda tidak memiliki hak akses Update UOM.');
+        abort_unless($this->canUnit('update'), 403, 'Anda tidak memiliki hak akses Update UOM.');
 
         $data = $request->validate([
             'code' => ['required', 'string', 'max:20', Rule::unique('units', 'code')->ignore($unit->id)],
@@ -85,7 +129,7 @@ class UnitController extends Controller
 
     public function destroy(Unit $unit): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('unit', 'delete'), 403, 'Anda tidak memiliki hak akses Delete UOM.');
+        abort_unless($this->canUnit('delete'), 403, 'Anda tidak memiliki hak akses Delete UOM.');
 
         $unit->delete();
 

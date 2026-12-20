@@ -17,9 +17,56 @@ use Symfony\Component\HttpFoundation\JsonResponse;
 
 class DepartmentController extends Controller
 {
+    private function canDepartment(string $action): bool
+    {
+        if (
+            PermissionGate::allows('department', $action)
+            || PermissionGate::allows('departments', $action)
+        ) {
+            return true;
+        }
+
+        $user = auth()->user();
+        $emp = $user instanceof Employee ? $user : ($user?->employee ?? $user);
+        if (! $emp) {
+            return false;
+        }
+
+        if (method_exists($emp, 'hasRole') && $emp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.departments.view', 'departments.view', 'department.view', 'departments.all', 'department.all', 'menu.master.view'],
+            'create' => ['departments.create', 'department.create', 'departments.all', 'department.all'],
+            'update' => ['departments.update', 'department.update', 'departments.all', 'department.all'],
+            'delete' => ['departments.delete', 'department.delete', 'departments.all', 'department.all'],
+            default  => ["departments.{$action}", "department.{$action}", 'departments.all', 'department.all'],
+        };
+
+        if (method_exists($emp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($emp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        if (method_exists($emp, 'loadMissing')) {
+            $emp->loadMissing('jobLevel.roles.permissions');
+        }
+
+        $roleCodes = collect($emp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($role) => $role->permissions ?? collect())
+            ->map(fn ($perm) => strtolower((string) ($perm->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    }
+
     public function index(Request $request): View
     {
-        abort_unless(PermissionGate::allows('department', 'view'), 403, 'Anda tidak memiliki hak akses View Departemen.');
+        abort_unless($this->canDepartment('view'), 403, 'Anda tidak memiliki hak akses View Departemen.');
 
         $departments = Department::query()
             ->with([
@@ -44,12 +91,19 @@ class DepartmentController extends Controller
             'level_active' => $departments->sum(fn ($d) => $d->jobLevels->where('is_active', true)->count()),
         ];
 
-        return view('pages.master.departments.index', compact('departments', 'employees', 'stats'));
+        $abilities = [
+            'view'   => true,
+            'create' => $this->canDepartment('create'),
+            'update' => $this->canDepartment('update'),
+            'delete' => $this->canDepartment('delete'),
+        ];
+
+        return view('pages.master.departments.index', compact('departments', 'employees', 'stats', 'abilities'));
     }
 
     public function storeDepartment(Request $request): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('department', 'create'), 403, 'Anda tidak memiliki hak akses Create Departemen.');
+        abort_unless($this->canDepartment('create'), 403, 'Anda tidak memiliki hak akses Create Departemen.');
 
         $data = $request->validate([
             'code' => ['required', 'string', 'max:32', 'alpha_dash', 'unique:departments,code'],
@@ -72,7 +126,7 @@ class DepartmentController extends Controller
 
     public function updateDepartment(Request $request, Department $department): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('department', 'update'), 403, 'Anda tidak memiliki hak akses Update Departemen.');
+        abort_unless($this->canDepartment('update'), 403, 'Anda tidak memiliki hak akses Update Departemen.');
 
         $data = $request->validate([
             'code' => ['required', 'string', 'max:32', 'alpha_dash', Rule::unique('departments', 'code')->ignore($department->id)],
@@ -95,7 +149,7 @@ class DepartmentController extends Controller
 
     public function destroyDepartment(Department $department): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('department', 'delete'), 403, 'Anda tidak memiliki hak akses Delete Departemen.');
+        abort_unless($this->canDepartment('delete'), 403, 'Anda tidak memiliki hak akses Delete Departemen.');
 
         try {
             $code = $department->code;
@@ -113,7 +167,7 @@ class DepartmentController extends Controller
 
     public function storeJobLevel(Request $request): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('department', 'create'), 403, 'Anda tidak memiliki hak akses Create Level Jabatan.');
+        abort_unless($this->canDepartment('create'), 403, 'Anda tidak memiliki hak akses Create Level Jabatan.');
 
         $data = $request->validate([
             'department_id' => ['required', 'exists:departments,id'],
@@ -146,7 +200,7 @@ class DepartmentController extends Controller
 
     public function updateJobLevel(Request $request, JobLevel $jobLevel): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('department', 'update'), 403, 'Anda tidak memiliki hak akses Update Level Jabatan.');
+        abort_unless($this->canDepartment('update'), 403, 'Anda tidak memiliki hak akses Update Level Jabatan.');
 
         $data = $request->validate([
             'department_id' => ['required', 'exists:departments,id'],
@@ -181,7 +235,7 @@ class DepartmentController extends Controller
 
     public function destroyJobLevel(JobLevel $jobLevel): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('department', 'delete'), 403, 'Anda tidak memiliki hak akses Delete Level Jabatan.');
+        abort_unless($this->canDepartment('delete'), 403, 'Anda tidak memiliki hak akses Delete Level Jabatan.');
 
         $code = $jobLevel->code;
         $jobLevel->delete();
@@ -193,7 +247,7 @@ class DepartmentController extends Controller
 
     public function syncLevelEmployees(Request $request, JobLevel $level): JsonResponse
     {
-        abort_unless(PermissionGate::allows('department', 'update'), 403, 'Anda tidak memiliki hak akses Update Karyawan Level.');
+        abort_unless($this->canDepartment('update'), 403, 'Anda tidak memiliki hak akses Update Karyawan Level.');
 
         $validated = $request->validate([
             'employee_ids' => ['nullable', 'array'],

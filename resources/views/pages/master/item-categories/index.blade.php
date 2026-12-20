@@ -6,9 +6,56 @@
 
 @section('content')
 @php
-    $canCreateCategory = \App\Support\PermissionGate::allows('item_category', 'create');
-    $canUpdateCategory = \App\Support\PermissionGate::allows('item_category', 'update');
-    $canDeleteCategory = \App\Support\PermissionGate::allows('item_category', 'delete');
+    $authUser = auth()->user();
+    $authEmp = $authUser instanceof \App\Models\Employee
+        ? $authUser
+        : ($authUser?->employee ?? $authUser);
+
+    if ($authEmp && method_exists($authEmp, 'loadMissing')) {
+        $authEmp->loadMissing('jobLevel.roles.permissions');
+    }
+
+    $hasCategoryPerm = function (string $action) use ($authEmp): bool {
+        if (
+            \App\Support\PermissionGate::allows('item_category', $action)
+            || \App\Support\PermissionGate::allows('item_categories', $action)
+        ) {
+            return true;
+        }
+        if (! $authEmp) {
+            return false;
+        }
+        if (method_exists($authEmp, 'hasRole') && $authEmp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.item_categories.view', 'item_categories.view', 'item_category.view', 'item_categories.all', 'item_category.all', 'menu.master.view', 'menu.items.view'],
+            'create' => ['item_categories.create', 'item_category.create', 'item_categories.all', 'item_category.all'],
+            'update' => ['item_categories.update', 'item_category.update', 'item_categories.all', 'item_category.all'],
+            'delete' => ['item_categories.delete', 'item_category.delete', 'item_categories.all', 'item_category.all'],
+            default  => ["item_categories.{$action}", "item_category.{$action}", 'item_categories.all', 'item_category.all'],
+        };
+
+        if (method_exists($authEmp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($authEmp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        $roleCodes = collect($authEmp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    };
+
+    $canCreateCategory = $hasCategoryPerm('create');
+    $canUpdateCategory = $hasCategoryPerm('update');
+    $canDeleteCategory = $hasCategoryPerm('delete');
 @endphp
 
 <div x-data="{ open: false, isEdit: false, action: @js(route('master.item-categories.store')), form: { code: '', name: '', description: '', is_active: true } }" class="space-y-5">
@@ -69,6 +116,7 @@
                 @endforeach
             </tbody>
         </table>
+        @include('partials.pagination', ['paginator' => $categories, 'showPerPage' => true])
     </div>
 
     @if ($canCreateCategory || $canUpdateCategory)

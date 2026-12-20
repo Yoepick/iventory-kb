@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Master;
 
 use App\Http\Controllers\Controller;
+use App\Models\Employee;
 use App\Models\Item;
 use App\Models\QcParameter;
 use App\Support\PermissionGate;
@@ -13,9 +14,56 @@ use Illuminate\View\View;
 
 class QcParameterController extends Controller
 {
+    private function canQcParameter(string $action): bool
+    {
+        if (
+            PermissionGate::allows('qc_parameter', $action)
+            || PermissionGate::allows('qc_parameters', $action)
+        ) {
+            return true;
+        }
+
+        $user = auth()->user();
+        $emp = $user instanceof Employee ? $user : ($user?->employee ?? $user);
+        if (! $emp) {
+            return false;
+        }
+
+        if (method_exists($emp, 'hasRole') && $emp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.qc_parameters.view', 'qc_parameters.view', 'qc_parameter.view', 'qc_parameters.all', 'qc_parameter.all', 'menu.master.view', 'menu.qc.view'],
+            'create' => ['qc_parameters.create', 'qc_parameter.create', 'qc_parameters.all', 'qc_parameter.all'],
+            'update' => ['qc_parameters.update', 'qc_parameter.update', 'qc_parameters.all', 'qc_parameter.all'],
+            'delete' => ['qc_parameters.delete', 'qc_parameter.delete', 'qc_parameters.all', 'qc_parameter.all'],
+            default  => ["qc_parameters.{$action}", "qc_parameter.{$action}", 'qc_parameters.all', 'qc_parameter.all'],
+        };
+
+        if (method_exists($emp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($emp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        if (method_exists($emp, 'loadMissing')) {
+            $emp->loadMissing('jobLevel.roles.permissions');
+        }
+
+        $roleCodes = collect($emp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($role) => $role->permissions ?? collect())
+            ->map(fn ($perm) => strtolower((string) ($perm->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    }
+
     public function index(Request $request): View
     {
-        abort_unless(PermissionGate::allows('qc_parameter', 'view'), 403, 'Anda tidak memiliki hak akses View Standar QC.');
+        abort_unless($this->canQcParameter('view'), 403, 'Anda tidak memiliki hak akses View Standar QC.');
 
         $search = trim((string) $request->get('q', ''));
         $stage = strtoupper((string) $request->get('stage', 'ALL'));
@@ -39,12 +87,19 @@ class QcParameterController extends Controller
             'fg' => QcParameter::where('stage', 'FINISHED_GOOD')->count(),
         ];
 
-        return view('pages.master.qc-parameters.index', compact('qcParameters', 'items', 'search', 'stage', 'stats'));
+        $abilities = [
+            'view'   => true,
+            'create' => $this->canQcParameter('create'),
+            'update' => $this->canQcParameter('update'),
+            'delete' => $this->canQcParameter('delete'),
+        ];
+
+        return view('pages.master.qc-parameters.index', compact('qcParameters', 'items', 'search', 'stage', 'stats', 'abilities'));
     }
 
     public function store(Request $request): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('qc_parameter', 'create'), 403, 'Anda tidak memiliki hak akses Create Standar QC.');
+        abort_unless($this->canQcParameter('create'), 403, 'Anda tidak memiliki hak akses Create Standar QC.');
 
         $data = $request->validate([
             'code' => ['required', 'string', 'max:40', 'unique:qc_parameters,code'],
@@ -68,7 +123,7 @@ class QcParameterController extends Controller
 
     public function update(Request $request, QcParameter $qcParameter): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('qc_parameter', 'update'), 403, 'Anda tidak memiliki hak akses Update Standar QC.');
+        abort_unless($this->canQcParameter('update'), 403, 'Anda tidak memiliki hak akses Update Standar QC.');
 
         $data = $request->validate([
             'code' => ['required', 'string', 'max:40', Rule::unique('qc_parameters', 'code')->ignore($qcParameter->id)],
@@ -92,7 +147,7 @@ class QcParameterController extends Controller
 
     public function destroy(QcParameter $qcParameter): RedirectResponse
     {
-        abort_unless(PermissionGate::allows('qc_parameter', 'delete'), 403, 'Anda tidak memiliki hak akses Delete Standar QC.');
+        abort_unless($this->canQcParameter('delete'), 403, 'Anda tidak memiliki hak akses Delete Standar QC.');
 
         $qcParameter->delete();
 

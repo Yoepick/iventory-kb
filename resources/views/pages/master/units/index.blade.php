@@ -6,9 +6,53 @@
 
 @section('content')
 @php
-    $canCreateUnit = \App\Support\PermissionGate::allows('unit', 'create');
-    $canUpdateUnit = \App\Support\PermissionGate::allows('unit', 'update');
-    $canDeleteUnit = \App\Support\PermissionGate::allows('unit', 'delete');
+    $authUser = auth()->user();
+    $authEmp = $authUser instanceof \App\Models\Employee
+        ? $authUser
+        : ($authUser?->employee ?? $authUser);
+
+    if ($authEmp && method_exists($authEmp, 'loadMissing')) {
+        $authEmp->loadMissing('jobLevel.roles.permissions');
+    }
+
+    $hasUnitPerm = function (string $action) use ($authEmp): bool {
+        if (\App\Support\PermissionGate::allows('unit', $action) || \App\Support\PermissionGate::allows('units', $action)) {
+            return true;
+        }
+        if (! $authEmp) {
+            return false;
+        }
+        if (method_exists($authEmp, 'hasRole') && $authEmp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.units.view', 'units.view', 'unit.view', 'units.all', 'unit.all', 'menu.master.view'],
+            'create' => ['units.create', 'unit.create', 'units.all', 'unit.all'],
+            'update' => ['units.update', 'unit.update', 'units.all', 'unit.all'],
+            'delete' => ['units.delete', 'unit.delete', 'units.all', 'unit.all'],
+            default  => ["units.{$action}", "unit.{$action}", 'units.all', 'unit.all'],
+        };
+
+        if (method_exists($authEmp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($authEmp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        $roleCodes = collect($authEmp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    };
+
+    $canCreateUnit = $hasUnitPerm('create');
+    $canUpdateUnit = $hasUnitPerm('update');
+    $canDeleteUnit = $hasUnitPerm('delete');
 @endphp
 
 <div x-data="{ open: false, isEdit: false, action: @js(route('master.units.store')), form: { code: '', name: '', base_unit_code: '', conversion_factor: 1, is_active: true } }" class="space-y-5">

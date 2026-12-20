@@ -5,6 +5,56 @@
 @section('page_subtitle', 'Model relasi Role → Departemen & Level Jabatan ← Karyawan untuk kontrol tombol View, Create, Update, Delete & Approve')
 
 @section('content')
+@php
+    $authUser = auth()->user();
+    $authEmp = $authUser instanceof \App\Models\Employee
+        ? $authUser
+        : ($authUser?->employee ?? $authUser);
+
+    if ($authEmp && method_exists($authEmp, 'loadMissing')) {
+        $authEmp->loadMissing('jobLevel.roles.permissions');
+    }
+
+    $hasRolePerm = function (string $action) use ($authEmp): bool {
+        if (\App\Support\PermissionGate::allows('role', $action) || \App\Support\PermissionGate::allows('roles', $action)) {
+            return true;
+        }
+        if (! $authEmp) {
+            return false;
+        }
+        if (method_exists($authEmp, 'hasRole') && $authEmp->hasRole('SUPER_ADMIN')) {
+            return true;
+        }
+
+        $codes = match ($action) {
+            'view'   => ['menu.roles.view', 'roles.view', 'role.view', 'roles.all', 'role.all'],
+            'create' => ['roles.create', 'role.create', 'roles.all', 'role.all'],
+            'update' => ['roles.update', 'role.update', 'roles.all', 'role.all'],
+            'delete' => ['roles.delete', 'role.delete', 'roles.all', 'role.all'],
+            default  => ["roles.{$action}", "role.{$action}", 'roles.all', 'role.all'],
+        };
+
+        if (method_exists($authEmp, 'hasPermission')) {
+            foreach ($codes as $code) {
+                if ($authEmp->hasPermission($code)) {
+                    return true;
+                }
+            }
+        }
+
+        $roleCodes = collect($authEmp->jobLevel?->roles ?? [])
+            ->flatMap(fn ($r) => $r->permissions ?? collect())
+            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
+            ->filter();
+
+        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+    };
+
+    $canCreateRole = $hasRolePerm('create');
+    $canUpdateRole = $hasRolePerm('update');
+    $canDeleteRole = $hasRolePerm('delete');
+@endphp
+
 <div
     x-data="roleAccessManager({
         roles: @js($roles),
@@ -12,6 +62,9 @@
         departments: @js($departments),
         linkedLevelsCount: @js($stats['linked_levels']),
         csrfToken: @js(csrf_token()),
+        canCreate: @js($canCreateRole),
+        canUpdate: @js($canUpdateRole),
+        canDelete: @js($canDeleteRole),
         urls: {
             roleStore: @js(route('master.roles.store')),
             roleUpdateBase: @js(url('/master/roles')),
@@ -64,7 +117,9 @@
             <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-slate-400 text-xs">⌕</span>
             <input type="text" x-model="search" placeholder="Cari role, permission, atau departemen..." class="w-full text-xs rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white pl-8 pr-3.5 py-2 focus:outline-none focus:border-indigo-500">
         </div>
-        <button type="button" @click="openRoleModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 text-white text-xs font-semibold shadow-sm hover:opacity-95 transition">+ Tambah Role</button>
+        @if ($canCreateRole)
+            <button type="button" @click="openRoleModal()" class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 text-white text-xs font-semibold shadow-sm hover:opacity-95 transition">+ Tambah Role</button>
+        @endif
     </div>
 
     {{-- Daftar Card Role --}}
@@ -84,20 +139,24 @@
                     </div>
 
                     <div class="flex flex-wrap items-center gap-2 text-xs">
-                        <button type="button" @click="openPermModal(role)" class="px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold transition inline-flex items-center gap-1.5">
-                            <span>Hak Akses</span>
-                            <span class="px-1.5 rounded-full bg-indigo-700 text-white text-[10px] font-mono tabular-nums" x-text="(role.permissions || []).length"></span>
-                        </button>
-                        <button type="button" @click="openLevelLinkModal(role)" class="px-3 py-1.5 rounded-xl border border-cyan-200 bg-cyan-50 hover:bg-cyan-100 text-cyan-800 font-semibold transition inline-flex items-center gap-1.5">
-                            <span>Departemen / Level</span>
-                            <span class="px-1.5 rounded-full bg-cyan-700 text-white text-[10px] font-mono tabular-nums" x-text="(role.job_levels || []).length"></span>
-                        </button>
-                        <button type="button" @click="openRoleModal(role)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold">Edit</button>
-                        <form :action="`${urls.roleUpdateBase}/${role.id}`" method="POST" class="inline" onsubmit="return confirm('Hapus role ini?')">
-                            @csrf
-                            @method('DELETE')
-                            <button type="submit" class="px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold">Hapus</button>
-                        </form>
+                        @if ($canUpdateRole)
+                            <button type="button" @click="openPermModal(role)" class="px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold transition inline-flex items-center gap-1.5">
+                                <span>Hak Akses</span>
+                                <span class="px-1.5 rounded-full bg-indigo-700 text-white text-[10px] font-mono tabular-nums" x-text="(role.permissions || []).length"></span>
+                            </button>
+                            <button type="button" @click="openLevelLinkModal(role)" class="px-3 py-1.5 rounded-xl border border-cyan-200 bg-cyan-50 hover:bg-cyan-100 text-cyan-800 font-semibold transition inline-flex items-center gap-1.5">
+                                <span>Departemen / Level</span>
+                                <span class="px-1.5 rounded-full bg-cyan-700 text-white text-[10px] font-mono tabular-nums" x-text="(role.job_levels || []).length"></span>
+                            </button>
+                            <button type="button" @click="openRoleModal(role)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold">Edit</button>
+                        @endif
+                        @if ($canDeleteRole)
+                            <form :action="`${urls.roleUpdateBase}/${role.id}`" method="POST" class="inline" onsubmit="return confirm('Hapus role ini?')">
+                                @csrf
+                                @method('DELETE')
+                                <button type="submit" class="px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold">Hapus</button>
+                            </form>
+                        @endif
                     </div>
                 </div>
 
@@ -127,9 +186,11 @@
                 </div>
             </div>
         </template>
+        
     </div>
-
+    
     {{-- Modal Tambah/Edit Role --}}
+    @if ($canCreateRole || $canUpdateRole)
     <template x-teleport="body">
         <div x-cloak x-show="roleModal.open" @keydown.escape.window="roleModal.open = false" class="inv-modal-backdrop flex items-center justify-center p-4 overflow-y-auto overscroll-contain">
             <div @click.outside="roleModal.open = false" class="bg-white rounded-2xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200">
@@ -164,8 +225,10 @@
             </div>
         </div>
     </template>
+    @endif
 
     {{-- Modal Hak Akses (Tab Menu & Matrix Modul) --}}
+    @if ($canUpdateRole)
     <template x-teleport="body">
         <div x-cloak x-show="permModal.open" @keydown.escape.window="permModal.open = false" class="inv-modal-backdrop flex items-center justify-center p-4 overflow-y-auto overscroll-contain">
             <div @click.outside="permModal.open = false" class="bg-white rounded-2xl max-w-5xl w-full max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
@@ -192,7 +255,7 @@
                                 :class="permModal.tab === 'modules' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'"
                             >
                                 <span>Matrix Modul & Aksi</span>
-                                <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-indigo-50 text-indigo-700 tabular-nums" x-text="moduleSelectedTotal"></span>
+                                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-indigo-50 text-indigo-700 tabular-nums" x-text="moduleSelectedTotal"></span>
                             </button>
                             <button
                                 type="button"
@@ -201,7 +264,7 @@
                                 :class="permModal.tab === 'menus' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'"
                             >
                                 <span>Akses Menu</span>
-                                <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-cyan-50 text-cyan-700 tabular-nums" x-text="`${menuSelectedCount}/${menuPermissions.length}`"></span>
+                                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-cyan-50 text-cyan-700 tabular-nums" x-text="`${menuSelectedCount}/${menuPermissions.length}`"></span>
                             </button>
                         </div>
 
@@ -248,7 +311,7 @@
                                 <tr class="transition hover:bg-slate-50/90" :class="row.selectedCount > 0 && 'bg-indigo-50/35'">
                                     <td class="px-4 py-2.5 align-middle">
                                         <div class="flex items-center gap-2 flex-wrap">
-                                            <span class="font-mono font-bold text-slate-900 uppercase tracking-tight" x-text="row.module"></span>
+                                            <span class="font-mono font-bold text-slate-900 uppercase tracking-tight" x-text="row.label"></span>
                                             <span
                                                 class="px-1.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums border"
                                                 :class="row.selectedCount === row.totalCount
@@ -398,10 +461,48 @@
             </div>
         </div>
     </template>
+    @endif
 </div>
 
 <script>
     function roleAccessManager(cfg) {
+        const menuOrder = [
+            'menu.dashboard.view',
+            'menu.sales_order.view',
+            'menu.pr.view',
+            'menu.po.view',
+            'menu.ppic.view',
+            'menu.qc.view',
+            'menu.master.view',
+            'menu.departments.view',
+            'menu.employees.view',
+            'menu.roles.view',
+            'menu.currencies.view',
+            'menu.items.view',
+            'menu.units.view',
+            'menu.boms.view',
+            'menu.work_centers.view',
+            'menu.qc_parameters.view',
+        ];
+
+        const moduleLabels = {
+            sales_order: 'Sales Order (SO)',
+            pr: 'Purchase Requisition',
+            po: 'Purchase Order & GRN',
+            ppic: 'PPIC & Produksi',
+            qc: 'Quality Control',
+            departments: 'Departemen & Level',
+            employees: 'Karyawan',
+            roles: 'Hak Akses Role',
+            currencies: 'Currency',
+            items: 'Master Item / SKU',
+            units: 'Satuan (UOM)',
+            boms: 'Bill of Materials (BOM)',
+            work_centers: 'Work Center / Lini',
+            qc_parameters: 'Standar QC',
+            master: 'Master Data',
+        };
+
         return {
             search: '',
             roles: cfg.roles || [],
@@ -409,6 +510,9 @@
             departments: cfg.departments || [],
             linkedLevelsCount: cfg.linkedLevelsCount || 0,
             csrfToken: cfg.csrfToken,
+            canCreate: Boolean(cfg.canCreate),
+            canUpdate: Boolean(cfg.canUpdate),
+            canDelete: Boolean(cfg.canDelete),
             urls: cfg.urls,
             roleModal: { open: false, isEdit: false, action: '', form: { code: '', name: '', description: '', is_active: true } },
             permModal: {
@@ -427,6 +531,14 @@
                 if (cfg.flashToast && shell?.notify) {
                     shell.notify(cfg.flashToast.title, cfg.flashToast.message);
                 }
+
+                const syncLock = () => {
+                    const anyOpen = Boolean(this.roleModal.open || this.permModal.open || this.levelLinkModal.open);
+                    window.dispatchEvent(new CustomEvent('inv-modal-toggle', { detail: { open: anyOpen } }));
+                };
+                this.$watch('roleModal.open', syncLock);
+                this.$watch('permModal.open', syncLock);
+                this.$watch('levelLinkModal.open', syncLock);
             },
             get filteredRoles() {
                 const q = this.search.trim().toLowerCase();
@@ -442,8 +554,25 @@
                 const code = (p.code || '').toLowerCase();
                 return mod.startsWith('menu_') || code.startsWith('menu.');
             },
+            resolveModuleKey(p) {
+                const code = (p.code || '').toLowerCase();
+                const mod = (p.module || 'general').toLowerCase();
+                if (mod === 'master' && code.includes('.')) {
+                    return code.split('.')[0];
+                }
+                return mod;
+            },
             get menuPermissions() {
-                return this.permissions.filter(p => this.isMenuPermission(p));
+                return [...this.permissions]
+                    .filter(p => this.isMenuPermission(p))
+                    .sort((a, b) => {
+                        const ia = menuOrder.indexOf((a.code || '').toLowerCase());
+                        const ib = menuOrder.indexOf((b.code || '').toLowerCase());
+                        if (ia !== -1 && ib !== -1) return ia - ib;
+                        if (ia !== -1) return -1;
+                        if (ib !== -1) return 1;
+                        return (a.code || '').localeCompare(b.code || '');
+                    });
             },
             get filteredMenuPermissions() {
                 const q = this.permModal.query.trim().toLowerCase();
@@ -457,9 +586,9 @@
                 return this.permissions.filter(p => !this.isMenuPermission(p) && this.permModal.selectedIds.includes(Number(p.id))).length;
             },
             detectAction(p) {
-                const raw = (p.action || '').toUpperCase();
+                const raw = (p.action || '').trim().toUpperCase();
                 if (raw === 'ALL') return 'ALL';
-                if (raw === 'APPROVAL') return 'APPROVE';
+                if (raw === 'APPROVAL' || raw === 'CREATE_APPROVE') return 'APPROVE';
                 if (raw) return raw;
                 const code = (p.code || '').toLowerCase();
                 if (code.endsWith('.all')) return 'ALL';
@@ -475,16 +604,18 @@
 
                 for (const p of this.permissions) {
                     if (this.isMenuPermission(p)) continue;
-                    const mod = (p.module || 'GENERAL').toLowerCase();
+                    const mod = this.resolveModuleKey(p);
                     if (!groups.has(mod)) groups.set(mod, []);
                     groups.get(mod).push(p);
                 }
 
                 const rows = [];
                 for (const [module, items] of groups.entries()) {
-                    const matches = !q || module.includes(q) || items.some(p =>
-                        [p.code, p.name, p.action].some(v => (v || '').toLowerCase().includes(q))
-                    );
+                    const label = moduleLabels[module] ? `${moduleLabels[module]} (${module})` : module;
+                    const matches = !q
+                        || module.includes(q)
+                        || label.toLowerCase().includes(q)
+                        || items.some(p => [p.code, p.name, p.action].some(v => (v || '').toLowerCase().includes(q)));
                     if (!matches) continue;
 
                     const slots = { ALL: null, VIEW: null, CREATE: null, UPDATE: null, DELETE: null, APPROVE: null };
@@ -503,7 +634,7 @@
                     }
 
                     const selectedCount = items.filter(p => this.permModal.selectedIds.includes(Number(p.id))).length;
-                    rows.push({ module, items, slots, extra, selectedCount, totalCount: items.length });
+                    rows.push({ module, label, items, slots, extra, selectedCount, totalCount: items.length });
                 }
 
                 return rows.sort((a, b) => a.module.localeCompare(b.module));
@@ -541,6 +672,8 @@
                 );
             },
             openRoleModal(role = null) {
+                if (role && !this.canUpdate) return;
+                if (!role && !this.canCreate) return;
                 this.roleModal.isEdit = !!role;
                 this.roleModal.action = role ? `${this.urls.roleUpdateBase}/${role.id}` : this.urls.roleStore;
                 this.roleModal.form = role
@@ -549,6 +682,7 @@
                 this.roleModal.open = true;
             },
             openPermModal(role) {
+                if (!this.canUpdate) return;
                 this.permModal = {
                     open: true,
                     saving: false,
@@ -587,6 +721,7 @@
                 }
             },
             openLevelLinkModal(role) {
+                if (!this.canUpdate) return;
                 this.levelLinkModal = {
                     open: true,
                     saving: false,
