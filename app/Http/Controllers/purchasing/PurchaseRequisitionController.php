@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Http\Controllers\purchasing;
+namespace App\Http\Controllers\Purchasing;
 
 use App\Http\Controllers\Controller;
 use App\Models\Employee;
@@ -9,7 +9,6 @@ use App\Models\PurchaseRequisition;
 use App\Models\PurchaseRequisitionItem;
 use App\Models\SalesOrder;
 use App\Services\Alerts\UserAlertService;
-use App\Services\Ppic\StockCheckService;
 use App\Support\PermissionGate;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -28,7 +27,27 @@ class PurchaseRequisitionController extends Controller
             return null;
         }
 
-        return $user instanceof Employee ? $user : ($user->employee ?? null);
+        if ($user instanceof Employee) {
+            return $user;
+        }
+
+        if (isset($user->employee) && $user->employee instanceof Employee) {
+            return $user->employee;
+        }
+
+        if (Schema::hasTable('employees')) {
+            if (Schema::hasColumn('employees', 'user_id') && isset($user->id)) {
+                $emp = Employee::where('user_id', $user->id)->first();
+                if ($emp) {
+                    return $emp;
+                }
+            }
+            if (isset($user->employee_id) && (int) $user->employee_id > 0) {
+                return Employee::find((int) $user->employee_id);
+            }
+        }
+
+        return null;
     }
 
     private function isSuperAdmin(?Employee $emp = null): bool
@@ -48,6 +67,49 @@ class PurchaseRequisitionController extends Controller
 
         return collect($emp->jobLevel?->roles ?? [])
             ->contains(fn ($r) => strtoupper((string) ($r->code ?? '')) === 'SUPER_ADMIN');
+    }
+
+    private function employeePermissionCodes(Employee $emp): array
+    {
+        $codes = collect();
+
+        if (method_exists($emp, 'loadMissing')) {
+            $emp->loadMissing('jobLevel.roles.permissions');
+        }
+
+        foreach ($emp->jobLevel?->roles ?? [] as $role) {
+            foreach ($role->permissions ?? [] as $perm) {
+                $code = strtolower(trim((string) ($perm->code ?? '')));
+                if ($code !== '') {
+                    $codes->push($code);
+                }
+            }
+        }
+
+        foreach (['roles', 'permissions'] as $rel) {
+            if (method_exists($emp, $rel)) {
+                $emp->loadMissing($rel);
+                if ($rel === 'roles') {
+                    foreach ($emp->roles ?? [] as $role) {
+                        foreach ($role->permissions ?? [] as $perm) {
+                            $code = strtolower(trim((string) ($perm->code ?? '')));
+                            if ($code !== '') {
+                                $codes->push($code);
+                            }
+                        }
+                    }
+                } else {
+                    foreach ($emp->permissions ?? [] as $perm) {
+                        $code = strtolower(trim((string) ($perm->code ?? '')));
+                        if ($code !== '') {
+                            $codes->push($code);
+                        }
+                    }
+                }
+            }
+        }
+
+        return $codes->unique()->values()->all();
     }
 
     private function itemCategoryColumn(): ?string
@@ -156,44 +218,68 @@ class PurchaseRequisitionController extends Controller
             return true;
         }
 
-        // Untuk aksi non-view, jangan izinkan fallback dari menu_pr
-        if ($action === 'view') {
-            if (
-                PermissionGate::allows('purchase_requisitions', 'view')
-                || PermissionGate::allows('menu_pr', 'view')
-            ) {
-                return true;
-            }
-        } elseif (PermissionGate::allows('purchase_requisitions', $action)) {
+        $allowedCodes = match ($action) {
+            'view' => [
+                'purchase_requisitions.view',
+                'purchase_requisition.view',
+                'pr.view',
+                'menu.pr.view',
+            ],
+            'create' => [
+                'purchase_requisitions.create',
+                'purchase_requisition.create',
+                'pr.create',
+            ],
+            'update' => [
+                'purchase_requisitions.update',
+                'purchase_requisition.update',
+                'pr.update',
+            ],
+            'delete' => [
+                'purchase_requisitions.delete',
+                'purchase_requisition.delete',
+                'pr.delete',
+            ],
+            'submit' => [
+                'purchase_requisitions.submit',
+                'purchase_requisition.submit',
+                'pr.submit',
+            ],
+            'approve' => [
+                'purchase_requisitions.approve',
+                'purchase_requisition.approve',
+                'pr.approve',
+            ],
+            default => [
+                "purchase_requisitions.{$action}",
+                "purchase_requisition.{$action}",
+                "pr.{$action}",
+            ],
+        };
+
+        $allowedLower = array_map('strtolower', $allowedCodes);
+        $ownedCodes = $this->employeePermissionCodes($emp);
+
+        if (! empty($ownedCodes) && array_intersect($ownedCodes, $allowedLower) !== []) {
             return true;
         }
 
-        $codes = match ($action) {
-            'view'    => ['menu.pr.view', 'purchase_requisitions.view', 'purchase_requisition.view'],
-            'create'  => ['purchase_requisitions.create', 'purchase_requisition.create'],
-            'submit'  => ['purchase_requisitions.submit', 'purchase_requisition.submit'],
-            'approve' => ['purchase_requisitions.approve', 'purchase_requisition.approve'],
-            default   => ["purchase_requisitions.{$action}", "purchase_requisition.{$action}"],
-        };
-
         if (method_exists($emp, 'hasPermission')) {
-            foreach ($codes as $code) {
+            foreach ($allowedCodes as $code) {
                 if ($emp->hasPermission($code)) {
                     return true;
                 }
             }
         }
 
-        if (method_exists($emp, 'loadMissing')) {
-            $emp->loadMissing('jobLevel.roles.permissions');
+        if ($action === 'view') {
+            return PermissionGate::allows('purchase_requisitions', 'view')
+                || PermissionGate::allows('pr', 'view')
+                || PermissionGate::allows('menu_pr', 'view');
         }
 
-        $roleCodes = collect($emp->jobLevel?->roles ?? [])
-            ->flatMap(fn ($r) => $r->permissions ?? collect())
-            ->map(fn ($p) => strtolower((string) ($p->code ?? '')))
-            ->filter();
-
-        return $roleCodes->intersect(array_map('strtolower', $codes))->isNotEmpty();
+        return PermissionGate::allows('purchase_requisitions', $action)
+            || PermissionGate::allows('pr', $action);
     }
 
     private function nextPrNumber(): string
@@ -214,7 +300,8 @@ class PurchaseRequisitionController extends Controller
 
     public function index(Request $request): View
     {
-        abort_unless($this->canPr('view'), 403, 'Anda tidak memiliki hak akses View Purchase Requisition.');
+        $canView = $this->canPr('view');
+        abort_unless($canView, 403, 'Anda tidak memiliki hak akses View Purchase Requisition.');
 
         $emp = $this->currentEmployee();
         $isSuper = $this->isSuperAdmin($emp);
@@ -222,20 +309,11 @@ class PurchaseRequisitionController extends Controller
         $categoryCol = $this->itemCategoryColumn();
         $hasCatTable = Schema::hasTable('item_categories');
 
-        if (
-            ! $isSuper
-            && $allowedCategoryIds !== null
-            && $categoryCol
-            && $allowedCategoryIds->isEmpty()
-        ) {
-            abort(403, 'Role Anda belum memiliki akses kategori item PR.');
-        }
-
         $status = strtoupper(trim((string) $request->query('status', 'ALL')));
         $search = trim((string) $request->query('q', ''));
 
-        $applyCategoryScope = function ($query) use ($allowedCategoryIds, $categoryCol) {
-            if ($allowedCategoryIds === null || ! $categoryCol) {
+        $applyCategoryScope = function ($query) use ($allowedCategoryIds, $categoryCol, $isSuper) {
+            if ($isSuper || $allowedCategoryIds === null || ! $categoryCol) {
                 return;
             }
 
@@ -280,7 +358,7 @@ class PurchaseRequisitionController extends Controller
             $itemsQuery->leftJoin('item_categories as ic', 'ic.id', '=', "items.{$categoryCol}");
         }
 
-        if ($allowedCategoryIds !== null && $categoryCol) {
+        if (! $isSuper && $allowedCategoryIds !== null && $categoryCol) {
             if ($allowedCategoryIds->isEmpty()) {
                 $itemsQuery->whereRaw('1 = 0');
             } else {
@@ -306,7 +384,7 @@ class PurchaseRequisitionController extends Controller
             if (Schema::hasColumn('item_categories', 'is_active')) {
                 $catQuery->where('is_active', 1);
             }
-            if ($allowedCategoryIds !== null) {
+            if (! $isSuper && $allowedCategoryIds !== null) {
                 if ($allowedCategoryIds->isEmpty()) {
                     $catQuery->whereRaw('1 = 0');
                 } else {
@@ -322,14 +400,14 @@ class PurchaseRequisitionController extends Controller
                 ->values();
         }
 
-        $categoryScopeLabel = $allowedCategoryIds === null
+        $categoryScopeLabel = ($isSuper || $allowedCategoryIds === null)
             ? 'Semua Kategori Item'
             : ($allowedCategoryIds->isEmpty()
                 ? 'Tidak ada kategori aktif untuk role Anda'
                 : 'Terbatas sesuai Role (' . $allowedCategoryIds->count() . ' kategori)');
 
         $abilities = [
-            'view'    => true,
+            'view'    => $canView,
             'create'  => $this->canPr('create'),
             'submit'  => $this->canPr('submit'),
             'approve' => $this->canPr('approve'),
@@ -454,10 +532,11 @@ class PurchaseRequisitionController extends Controller
         ]);
 
         $actor = $this->currentEmployee();
+        $isSuper = $this->isSuperAdmin($actor);
         $allowedCategoryIds = $this->allowedItemCategoryIdsForItemModule($actor);
         $categoryCol = $this->itemCategoryColumn();
 
-        if ($allowedCategoryIds !== null && $categoryCol) {
+        if (! $isSuper && $allowedCategoryIds !== null && $categoryCol) {
             $requestedItemIds = collect($validated['items'])
                 ->pluck('item_id')
                 ->map(fn ($id) => (int) $id)
@@ -468,7 +547,7 @@ class PurchaseRequisitionController extends Controller
                 ->whereIn('id', $requestedItemIds->all())
                 ->where(function ($q) use ($allowedCategoryIds, $categoryCol) {
                     if ($allowedCategoryIds->isEmpty()) {
-                        $q->whereRaw('1 = 1');
+                        $q->whereRaw('1 = 0');
                     } else {
                         $q->whereNull($categoryCol)
                             ->orWhereNotIn($categoryCol, $allowedCategoryIds->all());
@@ -476,7 +555,7 @@ class PurchaseRequisitionController extends Controller
                 })
                 ->count();
 
-            if ($unauthorizedCount > 0) {
+            if ($unauthorizedCount > 0 || $allowedCategoryIds->isEmpty()) {
                 throw ValidationException::withMessages([
                     'items' => 'Terdapat item di luar kategori yang diizinkan untuk role Anda.',
                 ]);
@@ -561,6 +640,18 @@ class PurchaseRequisitionController extends Controller
     {
         abort_unless($this->canPr('approve'), 403, 'Anda tidak memiliki hak akses approve PR.');
 
+        $allowedStatuses = [
+            PurchaseRequisition::STATUS_SUBMITTED,
+            defined(PurchaseRequisition::class . '::STATUS_IN_REVIEW') ? PurchaseRequisition::STATUS_IN_REVIEW : 'IN_REVIEW',
+            defined(PurchaseRequisition::class . '::STATUS_PENDING_APPROVAL') ? PurchaseRequisition::STATUS_PENDING_APPROVAL : 'PENDING_APPROVAL',
+        ];
+
+        if (! in_array((string) $purchaseRequisition->status, $allowedStatuses, true)) {
+            return redirect()
+                ->route('ppic.purchase-requisitions.index', ['pr_id' => $purchaseRequisition->id])
+                ->withErrors(['status' => 'Status PR tidak dapat di-approve langsung.']);
+        }
+
         $actor = $this->currentEmployee();
 
         $purchaseRequisition->update([
@@ -570,7 +661,7 @@ class PurchaseRequisitionController extends Controller
         ]);
 
         $alerts->notifyPermissionHolders(
-            permissionCodes: ['ppic.stock_check.view', 'purchase_requisitions.create'],
+            permissionCodes: ['ppic.stock_check.view', 'purchase_requisitions.create', 'pr.view'],
             module: 'PURCHASING',
             eventType: 'PR_APPROVED',
             title: "PR Disetujui: {$purchaseRequisition->pr_number}",
@@ -592,13 +683,14 @@ class PurchaseRequisitionController extends Controller
 
     private function notifyPurchasing(PurchaseRequisition $pr, UserAlertService $alerts): void
     {
+        $pr->loadMissing('salesOrder');
         $soLabel = $pr->salesOrder?->so_number ?? ($pr->sales_order_id ? "SO-{$pr->sales_order_id}" : 'Non-SO');
 
         $alerts->notifyPermissionHolders(
             permissionCodes: [
                 'purchase_requisitions.approve',
                 'purchase_requisitions.view',
-                'menu.purchasing.view',
+                'pr.view',
             ],
             module: 'PURCHASING',
             eventType: 'PR_SUBMITTED',
