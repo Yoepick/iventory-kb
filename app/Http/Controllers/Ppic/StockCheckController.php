@@ -57,14 +57,28 @@ class StockCheckController extends Controller
         if (PermissionGate::allows('ppic', $action)) {
             return true;
         }
+        if ($action === 'create_pr' && (
+            PermissionGate::allows('purchase_requisitions', 'create')
+            || PermissionGate::allows('menu_pr', 'view')
+        )) {
+            return true;
+        }
 
         $codes = match ($action) {
-            'view'     => ['menu.ppic.view', 'ppic.stock_check.view', 'ppic.view'],
-            'notes'    => ['ppic.stock_check.run', 'ppic.update'],
-            'revision' => ['ppic.stock_check.run', 'ppic.update'],
-            'handoff'  => ['ppic.stock_check.run', 'ppic.update'],
-            'reserve'  => ['ppic.stock_reserve', 'ppic.update'],
-            default    => ["ppic.{$action}"],
+            'view'      => ['menu.ppic.view', 'ppic.stock_check.view', 'ppic.view'],
+            'notes'     => ['ppic.stock_check.run', 'ppic.update'],
+            'revision'  => ['ppic.stock_check.run', 'ppic.update'],
+            'handoff'   => ['ppic.stock_check.run', 'ppic.update'],
+            'reserve'   => ['ppic.stock_reserve', 'ppic.update'],
+            'create_pr' => [
+                'purchase_requisitions.create',
+                'purchase_requisition.create',
+                'menu.pr.create',
+                'menu.pr.view',
+                'ppic.stock_check.run',
+                'ppic.update',
+            ],
+            default     => ["ppic.{$action}"],
         };
 
         if (method_exists($emp, 'hasPermission')) {
@@ -142,10 +156,11 @@ class StockCheckController extends Controller
             ->get();
 
         $abilities = [
-            'notes'    => $this->canPpic('notes'),
-            'revision' => $this->canPpic('revision'),
-            'handoff'  => $this->canPpic('handoff'),
-            'reserve'  => $this->canPpic('reserve'),
+            'notes'     => $this->canPpic('notes'),
+            'revision'  => $this->canPpic('revision'),
+            'handoff'   => $this->canPpic('handoff'),
+            'reserve'   => $this->canPpic('reserve'),
+            'create_pr' => $this->canPpic('create_pr'),
         ];
 
         return view('pages.ppic.stock-check.index', compact(
@@ -467,5 +482,97 @@ class StockCheckController extends Controller
                     : "Revisi {$soLabel} (Rev-{$nextRev}) tercatat dan dikirim ke Marketing.",
                 'severity' => 'warning',
             ]);
+    }
+
+    public function previewBom(Request $request, \App\Services\Ppic\StockCheckService $service)
+    {
+        abort_unless($this->canPpic('view'), 403);
+
+        $data = $request->validate([
+            'item_id'       => ['required', 'integer', 'exists:items,id'],
+            'bom_header_id' => ['nullable', 'integer'],
+            'qty'           => ['required', 'numeric', 'min:0.0001'],
+        ]);
+
+        $qty = (float) $data['qty'];
+
+        $bomHeader = DB::table('bom_headers')
+            ->when(! empty($data['bom_header_id']), fn ($q) => $q->where('id', (int) $data['bom_header_id']))
+            ->where('finished_item_id', (int) $data['item_id'])
+            ->where('is_active', 1)
+            ->orderByDesc('id')
+            ->first();
+
+        if (! $bomHeader) {
+            return response()->json([
+                'has_bom'        => false,
+                'all_available'  => false,
+                'shortage_count' => 0,
+                'lines'          => [],
+                'message'        => 'BOM aktif belum ditemukan untuk item ini.',
+            ]);
+        }
+
+        $components = DB::table('bom_items as bi')
+            ->join('items as i', 'i.id', '=', 'bi.component_item_id')
+            ->leftJoin('units as u', 'u.id', '=', 'bi.unit_id')
+            ->where('bi.bom_header_id', $bomHeader->id)
+            ->orderBy('bi.sort_order')
+            ->get([
+                'bi.component_item_id',
+                'bi.sort_order',
+                'bi.usage_ratio',
+                'bi.scrap_percent',
+                'i.sku',
+                'i.name',
+                'u.code as unit_code',
+            ]);
+
+        $compIds = $components->pluck('component_item_id')->unique()->values();
+
+        $stocks = Schema::hasTable('warehouse_stocks')
+            ? DB::table('warehouse_stocks as ws')
+                ->leftJoin('warehouses as w', 'w.id', '=', 'ws.warehouse_id')
+                ->whereIn('ws.item_id', $compIds)
+                ->when(Schema::hasColumn('warehouses', 'is_mrp_included'), fn ($q) => $q->where('w.is_mrp_included', 1))
+                ->groupBy('ws.item_id')
+                ->selectRaw('ws.item_id, COALESCE(SUM(GREATEST(ws.qty_on_hand - ws.qty_reserved, 0)), 0) as available')
+                ->pluck('available', 'ws.item_id')
+            : collect();
+
+        $lines = [];
+        $shortageCount = 0;
+
+        foreach ($components as $c) {
+            $scrapMultiplier = 1 + ((float) ($c->scrap_percent ?? 0) / 100);
+            $required = $qty * (float) $c->usage_ratio * $scrapMultiplier;
+            $available = (float) ($stocks[$c->component_item_id] ?? 0);
+            $shortage = max(0, $required - $available);
+            $isEnough = $shortage <= 0.00001;
+
+            if (! $isEnough) {
+                $shortageCount++;
+            }
+
+            $lines[] = [
+                'item_id'    => (int) $c->component_item_id,
+                'sort_order' => (int) $c->sort_order,
+                'sku'        => $c->sku,
+                'name'       => $c->name,
+                'unit'       => $c->unit_code ?? '',
+                'required'   => round($required, 4),
+                'available'  => round($available, 4),
+                'shortage'   => round($shortage, 4),
+                'is_enough'  => $isEnough,
+            ];
+        }
+
+        return response()->json([
+            'has_bom'        => true,
+            'bom_code'       => $bomHeader->bom_code,
+            'all_available'  => $shortageCount === 0,
+            'shortage_count' => $shortageCount,
+            'lines'          => $lines,
+        ]);
     }
 }

@@ -6,20 +6,50 @@
 
 @section('content')
 @php
+    $selectedSo = $selectedSo ?? null;
+    $selectedEval = $selectedEval ?? null;
+    $orders = $orders ?? collect();
+    $evaluations = $evaluations ?? [];
+    $logs = $logs ?? collect();
+    $statusFilter = $statusFilter ?? 'ALL';
+    $search = $search ?? '';
+    $abilities = $abilities ?? [];
+
+    $selectedSoId = (int) (optional($selectedSo)->id ?? 0);
     $selectedSoCode = $selectedSo
         ? ($selectedSo->so_number ?? $selectedSo->code ?? ('SO-' . $selectedSo->id))
-        : null;
+        : '';
+
+    $primaryItemId = data_get($selectedSo, 'items.0.item_id')
+        ?? data_get($selectedSo, 'salesOrderItems.0.item_id')
+        ?? data_get($selectedSo, 'item_id')
+        ?? 0;
+
+    $primaryBomId = data_get($selectedSo, 'items.0.bom_header_id')
+        ?? data_get($selectedSo, 'salesOrderItems.0.bom_header_id')
+        ?? data_get($selectedSo, 'bom_header_id')
+        ?? 0;
+
+    $primaryQty = (float) (
+        data_get($selectedSo, 'items.0.qty_order')
+        ?? data_get($selectedSo, 'salesOrderItems.0.qty_order')
+        ?? data_get($selectedEval, 'total_required_qty')
+        ?? 0
+    );
 
     $hasNotesRoute = \Illuminate\Support\Facades\Route::has('ppic.stock-check.notes');
     $hasRevisionRoute = \Illuminate\Support\Facades\Route::has('ppic.stock-check.revision');
+    $hasPreviewBomRoute = \Illuminate\Support\Facades\Route::has('ppic.stock-check.preview-bom');
+    $hasManualPrRoute = \Illuminate\Support\Facades\Route::has('ppic.purchase-requisitions.manual');
 
     $canNotes = (bool) ($abilities['notes'] ?? ($abilities['handoff'] ?? false));
     $canRevision = (bool) ($abilities['revision'] ?? ($abilities['handoff'] ?? false));
+    $canCreatePr = (bool) ($abilities['create_pr'] ?? ($abilities['handoff'] ?? false));
     $isNoteableStatus = $selectedSo && in_array($selectedSo->status, ['APPROVED', 'STOCK_CHECK'], true);
     $isRevisableStatus = $selectedSo && in_array($selectedSo->status, ['APPROVED', 'STOCK_CHECK', 'RESERVED'], true);
 @endphp
 
-<div class="space-y-5" x-data="{ notesOpen: false, revisionOpen: false }">
+<div class="space-y-5" x-data="{ notesOpen: false, revisionOpen: false, onlyShortage: false, showBomDetail: true }">
     @if ($errors->any())
         <div class="rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs text-rose-700">
             <ul class="list-disc list-inside space-y-0.5">
@@ -47,7 +77,9 @@
         <div class="lg:col-span-5 bg-white rounded-2xl border shadow-sm overflow-hidden">
             <div class="px-4 py-3 bg-slate-950 text-white text-xs font-bold flex items-center justify-between">
                 <span>Antrian Sales Order</span>
-                <span class="px-2 py-0.5 rounded-full bg-indigo-500/30 text-indigo-200 text-[10px]">{{ $orders->total() }}</span>
+                <span class="px-2 py-0.5 rounded-full bg-indigo-500/30 text-indigo-200 text-[10px]">
+                    {{ method_exists($orders, 'total') ? $orders->total() : count($orders) }}
+                </span>
             </div>
             <div class="divide-y divide-slate-100">
                 @forelse ($orders as $so)
@@ -78,9 +110,11 @@
                     <div class="p-6 text-center text-xs text-slate-400">Belum ada SO berstatus APPROVED / STOCK_CHECK / RESERVED.</div>
                 @endforelse
             </div>
-            <div class="p-3 border-t border-slate-100">
-                {{ $orders->links() }}
-            </div>
+            @if (method_exists($orders, 'links'))
+                <div class="p-3 border-t border-slate-100">
+                    {{ $orders->links() }}
+                </div>
+            @endif
         </div>
 
         {{-- Detail Evaluasi BOM MRP & Aksi --}}
@@ -145,6 +179,194 @@
                         </div>
                     </div>
 
+                    {{-- Live Preview Ketersediaan Stok BOM di Gudang + Kirim Komponen ke PR --}}
+                    @if ($hasPreviewBomRoute && $selectedSoId > 0 && (int) $primaryItemId > 0 && (float) $primaryQty > 0)
+                        <div
+                            x-data="{
+                                loading: false,
+                                openList: true,
+                                preview: null,
+                                soId: {{ $selectedSoId }},
+                                soCode: @js($selectedSoCode),
+                                submitAllShortage(submitNow = 0) {
+                                    const lines = (this.preview?.lines || []).filter(r => Number(r.shortage) > 0 && Number(r.item_id) > 0);
+                                    if (!lines.length) return;
+
+                                    const form = document.createElement('form');
+                                    form.method = 'POST';
+                                    form.action = '{{ route('ppic.purchase-requisitions.manual') }}';
+
+                                    const addField = (name, value) => {
+                                        const input = document.createElement('input');
+                                        input.type = 'hidden';
+                                        input.name = name;
+                                        input.value = String(value);
+                                        form.appendChild(input);
+                                    };
+
+                                    addField('_token', '{{ csrf_token() }}');
+                                    addField('sales_order_id', this.soId);
+                                    addField('notes', `BOM ${this.preview?.bom_code || 'MRP'} · ${this.soCode}`);
+                                    addField('submit_now', submitNow);
+
+                                    lines.forEach((row, idx) => {
+                                        addField(`items[${idx}][item_id]`, row.item_id);
+                                        addField(`items[${idx}][qty_requested]`, row.shortage);
+                                        addField(`items[${idx}][notes]`, `Shortage ${this.preview?.bom_code || 'BOM'}`);
+                                    });
+
+                                    document.body.appendChild(form);
+                                    form.submit();
+                                },
+                                submitSingleItem(row) {
+                                    if (!row || Number(row.item_id) <= 0) return;
+
+                                    const form = document.createElement('form');
+                                    form.method = 'POST';
+                                    form.action = '{{ route('ppic.purchase-requisitions.manual') }}';
+
+                                    const addField = (name, value) => {
+                                        const input = document.createElement('input');
+                                        input.type = 'hidden';
+                                        input.name = name;
+                                        input.value = String(value);
+                                        form.appendChild(input);
+                                    };
+
+                                    addField('_token', '{{ csrf_token() }}');
+                                    addField('sales_order_id', this.soId);
+                                    addField('notes', `BOM ${this.preview?.bom_code || 'MRP'} · ${row.sku}`);
+                                    addField('submit_now', 0);
+                                    addField('items[0][item_id]', row.item_id);
+                                    addField('items[0][qty_requested]', Number(row.shortage) > 0 ? row.shortage : row.required);
+                                    addField('items[0][notes]', `Komponen ${this.preview?.bom_code || 'BOM'}`);
+
+                                    document.body.appendChild(form);
+                                    form.submit();
+                                },
+                                async refreshPreview() {
+                                    this.loading = true;
+                                    try {
+                                        const params = new URLSearchParams({
+                                            item_id: '{{ (int) $primaryItemId }}',
+                                            bom_header_id: '{{ (int) $primaryBomId }}',
+                                            qty: '{{ $primaryQty }}'
+                                        });
+                                        const res = await fetch(`{{ route('ppic.stock-check.preview-bom') }}?${params.toString()}`, {
+                                            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+                                        });
+                                        this.preview = res.ok ? await res.json() : null;
+                                    } finally {
+                                        this.loading = false;
+                                    }
+                                }
+                            }"
+                            x-init="refreshPreview()"
+                            class="rounded-2xl border p-3.5 text-xs space-y-2.5"
+                            :class="preview?.has_bom === false
+                                ? 'border-amber-200 bg-amber-50/70'
+                                : (preview?.all_available ? 'border-emerald-200 bg-emerald-50/70' : 'border-rose-200 bg-rose-50/70')"
+                        >
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <span class="font-bold text-slate-800">Status Stok BOM di Gudang</span>
+                                    <span x-show="preview?.bom_code" class="px-1.5 py-0.5 rounded bg-white border font-mono text-[10px] text-indigo-700" x-text="preview?.bom_code"></span>
+                                    <span x-show="loading" class="text-[11px] text-slate-500">Mengecek...</span>
+                                    <template x-if="!loading && preview?.has_bom">
+                                        <span
+                                            class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                                            :class="preview.all_available ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'"
+                                            x-text="preview.all_available ? 'TERSEDIA DI GUDANG' : `KURANG ${preview.shortage_count} KOMPONEN`"
+                                        ></span>
+                                    </template>
+                                    <template x-if="!loading && preview && preview.has_bom === false">
+                                        <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">BOM BELUM AKTIF</span>
+                                    </template>
+                                </div>
+
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    @if ($hasManualPrRoute && $canCreatePr)
+                                        <button
+                                            type="button"
+                                            x-show="(preview?.lines || []).some(r => Number(r.shortage) > 0)"
+                                            @click="submitAllShortage(0)"
+                                            class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] transition"
+                                        >
+                                            Masuk ke Draft PR (Semua Kurang)
+                                        </button>
+                                        <button
+                                            type="button"
+                                            x-show="(preview?.lines || []).some(r => Number(r.shortage) > 0)"
+                                            @click="submitAllShortage(1)"
+                                            class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-[11px] transition"
+                                        >
+                                            Ajukan PR
+                                        </button>
+                                    @endif
+
+                                    <button
+                                        type="button"
+                                        x-show="preview?.lines?.length"
+                                        @click="openList = !openList"
+                                        class="px-2.5 py-1 rounded-lg border bg-white text-slate-700 hover:bg-slate-50 font-semibold text-[11px]"
+                                    >
+                                        <span x-text="openList ? 'Tutup Rincian' : 'Rincian Gudang'"></span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        @click="refreshPreview()"
+                                        class="px-2.5 py-1 rounded-lg border bg-white text-slate-700 hover:bg-slate-50 font-semibold text-[11px]"
+                                    >
+                                        Cek Ulang
+                                    </button>
+                                </div>
+                            </div>
+
+                            <template x-if="openList && preview?.lines?.length">
+                                <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                                    <table class="w-full text-left text-[11px]">
+                                        <thead class="bg-slate-100 text-slate-600 uppercase text-[10px]">
+                                            <tr>
+                                                <th class="px-2.5 py-1.5">Komponen</th>
+                                                <th class="px-2.5 py-1.5 text-right">Butuh</th>
+                                                <th class="px-2.5 py-1.5 text-right">Tersedia</th>
+                                                <th class="px-2.5 py-1.5 text-right">Kurang</th>
+                                                @if ($hasManualPrRoute && $canCreatePr)
+                                                    <th class="px-2.5 py-1.5 text-right">Aksi</th>
+                                                @endif
+                                            </tr>
+                                        </thead>
+                                        <tbody class="divide-y divide-slate-100">
+                                            <template x-for="row in preview.lines" :key="row.sku">
+                                                <tr :class="!row.is_enough ? 'bg-rose-50/60' : ''">
+                                                    <td class="px-2.5 py-1.5 font-mono">
+                                                        <strong x-text="row.sku"></strong>
+                                                        <span class="text-slate-600" x-text="` · ${row.name}`"></span>
+                                                    </td>
+                                                    <td class="px-2.5 py-1.5 text-right font-mono tabular-nums" x-text="Number(row.required).toFixed(2)"></td>
+                                                    <td class="px-2.5 py-1.5 text-right font-mono tabular-nums" x-text="Number(row.available).toFixed(2)"></td>
+                                                    <td class="px-2.5 py-1.5 text-right font-mono tabular-nums font-bold" :class="row.shortage > 0 ? 'text-rose-700' : 'text-emerald-700'" x-text="Number(row.shortage).toFixed(2)"></td>
+                                                    @if ($hasManualPrRoute && $canCreatePr)
+                                                        <td class="px-2.5 py-1.5 text-right whitespace-nowrap">
+                                                            <button
+                                                                type="button"
+                                                                x-show="Number(row.shortage) > 0"
+                                                                @click="submitSingleItem(row)"
+                                                                class="px-2 py-0.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[10px] transition"
+                                                            >
+                                                                + PR
+                                                            </button>
+                                                        </td>
+                                                    @endif
+                                                </tr>
+                                            </template>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </template>
+                        </div>
+                    @endif
+
                     {{-- Mini KPI --}}
                     <div class="grid grid-cols-3 gap-3 text-xs">
                         <div class="rounded-xl bg-slate-50 border p-3">
@@ -177,7 +399,13 @@
                             </thead>
                             <tbody class="divide-y divide-slate-100">
                                 @forelse ($selectedEval['lines'] as $line)
-                                    <tr>
+                                    @php
+                                        $isShort = (float) ($line['shortage_qty'] ?? 0) > 0 || ! ($line['is_enough'] ?? true);
+                                    @endphp
+                                    <tr
+                                        x-show="!onlyShortage || {{ $isShort ? 'true' : 'false' }}"
+                                        class="{{ $isShort ? 'bg-rose-50/40' : '' }}"
+                                    >
                                         <td class="px-3 py-2.5">
                                             <p class="font-mono font-bold text-indigo-700">{{ $line['item_sku'] }}</p>
                                             <p class="text-slate-800">{{ $line['item_name'] }}</p>

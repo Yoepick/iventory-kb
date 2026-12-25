@@ -116,9 +116,7 @@
 >
     @php
         $pendingSoCount = $pendingSoCount ?? 0;
-        $pendingPrCount = $pendingPrCount ?? 0;
         $pendingWarehouseIssueCount = $pendingWarehouseIssueCount ?? 0;
-        $pendingApprovalCount = $pendingApprovalCount ?? ($pendingSoCount + $pendingPrCount);
         $activeTransferCount = $activeTransferCount ?? 0;
         $activeWoCount = $activeWoCount ?? 0;
         $dashboardUrl = \Illuminate\Support\Facades\Route::has('inventory.dashboard')
@@ -137,45 +135,60 @@
         }
 
         $hasAuthUser = auth()->check();
-        $isSuperAdminUser = (bool) ($authEmployee && method_exists($authEmployee, 'hasRole') && $authEmployee->hasRole('SUPER_ADMIN'));
+        $isSuperAdminUser = (bool) (
+            ($authEmployee && method_exists($authEmployee, 'hasRole') && (
+                $authEmployee->hasRole('SUPER_ADMIN')
+                || $authEmployee->hasRole('super_admin')
+                || $authEmployee->hasRole('ROOT')
+            ))
+            || ($authUser && method_exists($authUser, 'hasRole') && (
+                $authUser->hasRole('SUPER_ADMIN')
+                || $authUser->hasRole('super_admin')
+                || $authUser->hasRole('ROOT')
+            ))
+        );
 
         $moduleAliases = [
-            'customer'            => 'customers',
-            'customers'           => 'customer',
-            'supplier'            => 'suppliers',
-            'suppliers'           => 'supplier',
-            'sales_order'         => 'sales_orders',
-            'sales_orders'        => 'sales_order',
-            'currency'            => 'currencies',
-            'currencies'          => 'currency',
-            'department'          => 'departments',
-            'departments'         => 'department',
-            'employee'            => 'employees',
-            'employees'           => 'employee',
-            'role'                => 'roles',
-            'roles'               => 'role',
-            'item'                => 'items',
-            'items'               => 'item',
-            'unit'                => 'units',
-            'units'               => 'unit',
-            'bom'                 => 'boms',
-            'boms'                => 'bom',
-            'work_center'         => 'work_centers',
-            'work_centers'        => 'work_center',
-            'qc_parameter'        => 'qc_parameters',
-            'qc_parameters'       => 'qc_parameter',
-            'qc'                  => 'qc',
-            'warehouse'           => 'warehouses',
-            'warehouses'          => 'warehouse',
-            'warehouse_stock'     => 'warehouse_stocks',
-            'warehouse_stocks'    => 'warehouse_stock',
-            'fg_putaway'          => 'fg_putaway',
-            'packing'             => 'packing',
-            'delivery'            => 'delivery',
-            'bc_outbound'         => 'bc_outbound_documents',
+            'customer'              => 'customers',
+            'customers'             => 'customer',
+            'supplier'              => 'suppliers',
+            'suppliers'             => 'supplier',
+            'sales_order'           => 'sales_orders',
+            'sales_orders'          => 'sales_order',
+            'shipment_tracking'     => 'shipment_trackings',
+            'shipment_trackings'    => 'shipment_tracking',
+            'currency'              => 'currencies',
+            'currencies'            => 'currency',
+            'department'            => 'departments',
+            'departments'           => 'department',
+            'employee'              => 'employees',
+            'employees'             => 'employee',
+            'role'                  => 'roles',
+            'roles'                 => 'role',
+            'item'                  => 'items',
+            'items'                 => 'item',
+            'unit'                  => 'units',
+            'units'                 => 'unit',
+            'bom'                   => 'boms',
+            'boms'                  => 'bom',
+            'work_center'           => 'work_centers',
+            'work_centers'          => 'work_center',
+            'qc_parameter'          => 'qc_parameters',
+            'qc_parameters'         => 'qc_parameter',
+            'qc'                    => 'qc',
+            'warehouse'             => 'warehouses',
+            'warehouses'            => 'warehouse',
+            'warehouse_stock'       => 'warehouse_stocks',
+            'warehouse_stocks'      => 'warehouse_stock',
+            'fg_putaway'            => 'fg_putaway',
+            'packing'               => 'packing',
+            'delivery'              => 'delivery',
+            'bc_outbound'           => 'bc_outbound_documents',
             'bc_outbound_documents' => 'bc_outbound',
-            'production_wip'      => 'production_wip',
-            'alert_routing'       => 'alert_routing',
+            'production_wip'        => 'production_wip',
+            'alert_routing'         => 'alert_routing',
+            'purchase_requisition'  => 'purchase_requisitions',
+            'purchase_requisitions' => 'purchase_requisition',
         ];
 
         $rolePermCodes = collect($authEmployee?->jobLevel?->roles ?? [])
@@ -232,8 +245,10 @@
 
         $canMenuDashboard      = $canPerm('menu.dashboard.view') || $canPerm('dashboard.view');
         $canMenuSo             = $canPerm('menu.sales_order.view') || $canPerm('sales_order.view');
-        $canMenuPr             = $canPerm('menu.pr.view') || $canPerm('pr.view');
+        $canMenuShipmentTrack  = $canPerm('menu.shipment_tracking.view') || $canPerm('shipment_tracking.view');
+        $canMenuPr             = $canPerm('menu.pr.view') || $canPerm('pr.view') || $canPerm('purchase_requisitions.create');
         $canMenuPo             = $canPerm('menu.po.view') || $canPerm('po.view');
+        $canMenuPurchasing     = $canPerm('menu.purchasing.view') || $canPerm('purchase_requisitions.view') || $canPerm('purchase_requisitions.approve');
         $canMenuPpic           = $canPerm('menu.ppic.view') || $canPerm('ppic.view');
         $canMenuPpicCheck      = $canMenuPpic || $canPerm('ppic.stock_check.view');
         $canMenuWorkOrders     = $canMenuPpic
@@ -242,8 +257,7 @@
             || $canPerm('ppic.stock_check.run');
         $canMenuLineWip        = $canPerm('menu.production_wip.view')
             || $canPerm('production.wip.view')
-            || $canPerm('production.wip.record')
-            || $canMenuWorkOrders;
+            || $canPerm('production.wip.record');
         $canMenuQc             = $canPerm('menu.qc.view') || $canPerm('qc.view') || $canPerm('qc.inspect');
         $canMenuWarehouseStock = $canPerm('menu.warehouse_stocks.view') || $canPerm('warehouse_stocks.view');
         $canMenuMaterialIssue  = $canPerm('menu.warehouse.view')
@@ -252,21 +266,15 @@
             || $canPerm('warehouse.material_issue.approve');
         $canMenuFgPutaway      = $canPerm('menu.fg_putaway.view')
             || $canPerm('fg_putaway.view')
-            || $canPerm('fg_putaway.post')
-            || $canMenuWarehouseStock
-            || $canMenuPpic;
+            || $canPerm('fg_putaway.post');
         $canMenuPacking        = $canPerm('menu.packing.view')
             || $canPerm('packing.view')
             || $canPerm('packing.create')
-            || $canPerm('packing.seal')
-            || $canMenuPpic
-            || $canMenuSo;
+            || $canPerm('packing.seal');
         $canMenuDelivery       = $canPerm('menu.delivery.view')
             || $canPerm('delivery.view')
             || $canPerm('delivery.create')
-            || $canPerm('delivery.ship')
-            || $canMenuPpic
-            || $canMenuSo;
+            || $canPerm('delivery.ship');
         $canMenuBcOutbound     = $canPerm('menu.bc_outbound.view')
             || $canPerm('bc_outbound.view')
             || $canPerm('bc_outbound.create')
@@ -325,6 +333,17 @@
             'master/warehouses*'
         );
 
+        $hasPrTable = \Illuminate\Support\Facades\Schema::hasTable('purchase_requisitions');
+        $pendingPrCount = $pendingPrCount ?? (
+            $hasPrTable
+                ? \App\Models\PurchaseRequisition::whereIn('status', ['DRAFT', 'SUBMITTED'])->count()
+                : 0
+        );
+        $incomingPrCount = $hasPrTable
+            ? \App\Models\PurchaseRequisition::whereIn('status', ['SUBMITTED', 'IN_REVIEW', 'PENDING_APPROVAL'])->count()
+            : 0;
+        $pendingApprovalCount = $pendingApprovalCount ?? ($pendingSoCount + $pendingPrCount);
+
         $pendingQcCount = $pendingQcCount ?? (
             ($canMenuQc && \Illuminate\Support\Facades\Schema::hasTable('qc_inspections'))
                 ? \App\Models\QcInspection::whereIn('status', ['PENDING', 'HOLD'])->count()
@@ -360,6 +379,33 @@
                 ? \App\Models\BcOutboundDocument::whereIn('status', ['DRAFT', 'SUBMITTED', 'APPROVED'])->count()
                 : 0
         );
+
+        $shipmentTrackingRouteName = \Illuminate\Support\Facades\Route::has('marketing.shipment-tracking.index')
+            ? 'marketing.shipment-tracking.index'
+            : (\Illuminate\Support\Facades\Route::has('shipment-tracking.index')
+                ? 'shipment-tracking.index'
+                : null);
+        $shipmentTrackingRouteActive = request()->routeIs('marketing.shipment-tracking.*', 'shipment-tracking.*');
+
+        $ppicPrRouteName = \Illuminate\Support\Facades\Route::has('ppic.purchase-requisitions.index')
+            ? 'ppic.purchase-requisitions.index'
+            : null;
+
+        $hasPurchasingPrGroup = \Illuminate\Support\Facades\Route::has('purchasing.pr.index');
+        $purchasingPrRouteName = $hasPurchasingPrGroup
+            ? 'purchasing.pr.index'
+            : (\Illuminate\Support\Facades\Route::has('purchasing.purchase-requisitions.index')
+                ? 'purchasing.purchase-requisitions.index'
+                : null);
+        $purchasingPrRouteActive = request()->routeIs('purchasing.pr.*', 'purchasing.purchase-requisitions.*');
+
+        $purchasingPrActionRoutes = [
+            'review'         => \Illuminate\Support\Facades\Route::has('purchasing.pr.review') ? 'purchasing.pr.review' : null,
+            'selectSupplier' => \Illuminate\Support\Facades\Route::has('purchasing.pr.select-supplier') ? 'purchasing.pr.select-supplier' : null,
+            'submitManager'  => \Illuminate\Support\Facades\Route::has('purchasing.pr.submit-manager') ? 'purchasing.pr.submit-manager' : null,
+            'approve'        => \Illuminate\Support\Facades\Route::has('purchasing.pr.approve') ? 'purchasing.pr.approve' : null,
+            'reject'         => \Illuminate\Support\Facades\Route::has('purchasing.pr.reject') ? 'purchasing.pr.reject' : null,
+        ];
     @endphp
 
     {{-- Toast Notification --}}
@@ -455,8 +501,8 @@
                 @endif
 
                 {{-- Group 1: Marketing & SO --}}
-                @if ($canMenuSo)
-                <div class="pt-2" x-data="{ open: {{ request()->is('marketing*', 'sales-orders*') ? 'true' : 'false' }} }">
+                @if ($canMenuSo || $canMenuShipmentTrack || $isSuperAdminUser)
+                <div class="pt-2" x-data="{ open: {{ request()->is('marketing*', 'sales-orders*', 'shipment-tracking*') ? 'true' : 'false' }} }">
                     <button
                         type="button"
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
@@ -477,6 +523,7 @@
                         </span>
                     </button>
                     <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-8 space-y-1">
+                        @if ($canMenuSo)
                         <a
                             href="{{ \Illuminate\Support\Facades\Route::has('marketing.sales-orders.index') ? route('marketing.sales-orders.index') : '#' }}"
                             title="Sales Order (SO)"
@@ -492,15 +539,37 @@
                                 <span class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-emerald-500/20 text-emerald-300 shrink-0">APV SO</span>
                             @endif
                         </a>
-                        @if ($canMenuBoms)
-                        <a href="{{ \Illuminate\Support\Facades\Route::has('master.boms.index') ? route('master.boms.index') : '#' }}" class="block px-3 py-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/50 transition">Master BOM &amp; Spec</a>
+                        @endif
+
+                        @if ($canMenuShipmentTrack && $shipmentTrackingRouteName)
+                            <a
+                                href="{{ route($shipmentTrackingRouteName) }}"
+                                title="Monitoring Kirim SO"
+                                class="flex items-center gap-2 px-3 py-1.5 rounded-lg transition {{ $shipmentTrackingRouteActive ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="text-emerald-400 text-xs">⇄</span>
+                                <span class="truncate">Monitoring Kirim SO</span>
+                            </a>
+                        @elseif ($isSuperAdminUser && $shipmentTrackingRouteName)
+                            <a
+                                href="{{ route($shipmentTrackingRouteName) }}"
+                                title="Monitoring Kirim SO"
+                                class="flex items-center gap-2 px-3 py-1.5 rounded-lg transition {{ $shipmentTrackingRouteActive ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="text-emerald-400 text-xs">⇄</span>
+                                <span class="truncate">Monitoring Kirim SO</span>
+                            </a>
+                        @elseif ($isSuperAdminUser || config('app.debug'))
+                            <span class="block px-3 py-1.5 rounded-lg text-amber-400/90 text-[11px] font-mono">
+                                ! route shipment-tracking belum ada
+                            </span>
                         @endif
                     </div>
                 </div>
                 @endif
 
                 {{-- Group 2: PPIC & Pengadaan --}}
-                @if ($canMenuPr || $canMenuPo || $canMenuPpicCheck)
+                @if ($canMenuPpic || $canMenuPpicCheck || $canMenuPr || $canMenuPo)
                 <div x-data="{ open: {{ request()->is('ppic*', 'procurement*') ? 'true' : 'false' }} }">
                     <button
                         type="button"
@@ -532,7 +601,21 @@
                                 <span class="truncate">Cek Stok &amp; Reservasi</span>
                             </a>
                         @endif
-                        @if ($canMenuPr)
+                        @if ($canMenuPr && $ppicPrRouteName)
+                            <a
+                                href="{{ route($ppicPrRouteName) }}"
+                                title="Purchase Requisition"
+                                class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('ppic.purchase-requisitions.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="flex items-center gap-2 min-w-0">
+                                    <span class="text-amber-400 text-xs">▤</span>
+                                    <span class="truncate">Purchase Requisition</span>
+                                </span>
+                                @if($pendingPrCount > 0)
+                                    <span class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-indigo-500/20 text-indigo-300 shrink-0">{{ $pendingPrCount }}</span>
+                                @endif
+                            </a>
+                        @elseif ($canMenuPr)
                             <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Purchase Requisition</span>
                         @endif
                         @if ($canMenuPo)
@@ -542,8 +625,50 @@
                 </div>
                 @endif
 
+                {{-- Group 2b: Purchasing --}}
+                @if (($canMenuPurchasing && $purchasingPrRouteName) || $isSuperAdminUser)
+                <div x-data="{ open: {{ request()->is('purchasing*') ? 'true' : 'false' }} }">
+                    <button
+                        type="button"
+                        @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
+                        title="Purchasing"
+                        class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-slate-300 hover:bg-slate-800/60 hover:text-white transition"
+                    >
+                        <span class="flex items-center gap-3">
+                            <span class="w-5 text-center text-amber-400 shrink-0">◪</span>
+                            <span x-show="!sidebarCollapsed" class="font-medium truncate">Purchasing</span>
+                        </span>
+                        <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
+                            @if($incomingPrCount > 0)
+                                <span class="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-amber-500/20 text-amber-300">{{ $incomingPrCount }}</span>
+                            @endif
+                            <svg class="w-4 h-4 transition-transform duration-200" :class="open && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                            </svg>
+                        </span>
+                    </button>
+                    <div x-show="open && !sidebarCollapsed" x-collapse class="mt-1 ml-8 space-y-1">
+                        @if ($purchasingPrRouteName)
+                            <a
+                                href="{{ route($purchasingPrRouteName) }}"
+                                title="PR Masuk (Purchasing)"
+                                class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ $purchasingPrRouteActive ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="flex items-center gap-2 min-w-0">
+                                    <span class="text-amber-400 text-xs">↙</span>
+                                    <span class="truncate">PR Masuk</span>
+                                </span>
+                                @if($incomingPrCount > 0)
+                                    <span class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-amber-400 text-slate-950 shrink-0">{{ $incomingPrCount }}</span>
+                                @endif
+                            </a>
+                        @endif
+                    </div>
+                </div>
+                @endif
+
                 {{-- Group 3: Multi Gudang --}}
-                @if ($canMenuWarehouseStock || $canMenuMaterialIssue || $canMenuFgPutaway || $canMenuPacking || $canMenuDelivery || $canMenuPpic || $canMenuPo)
+                @if ($canMenuWarehouseStock || $canMenuMaterialIssue || $canMenuFgPutaway || $canMenuPacking || $canMenuDelivery)
                 <div x-data="{ open: {{ request()->is('warehouse*', 'warehouses*', 'transfers*', 'opname*') ? 'true' : 'false' }} }">
                     <button
                         type="button"
@@ -632,12 +757,12 @@
                         @if ($canMenuDelivery && \Illuminate\Support\Facades\Route::has('warehouse.delivery.index'))
                             <a
                                 href="{{ route('warehouse.delivery.index') }}"
-                                title="Delivery / Surat Jalan"
+                                title="Delivery &amp; Surat Jalan"
                                 class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('warehouse.delivery.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
                             >
                                 <span class="flex items-center gap-2 min-w-0">
                                     <span class="text-emerald-400 text-xs">⇄</span>
-                                    <span class="truncate">Delivery / Surat Jalan</span>
+                                    <span class="truncate">Delivery &amp; Surat Jalan</span>
                                 </span>
                                 <span
                                     x-cloak
@@ -747,8 +872,6 @@
                                     class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-indigo-500/20 text-indigo-300 shrink-0"
                                 ></span>
                             </a>
-                        @elseif ($canMenuPpic)
-                            <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">FG Putaway &amp; Picking</span>
                         @endif
                         @if ($canMenuPacking && \Illuminate\Support\Facades\Route::has('warehouse.packing.index'))
                             <a
@@ -803,8 +926,6 @@
                                     class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-emerald-500/20 text-emerald-300 shrink-0"
                                 ></span>
                             </a>
-                        @elseif ($canMenuPpic)
-                            <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Delivery &amp; BC Keluar</span>
                         @endif
                     </div>
                 </div>
@@ -1104,6 +1225,7 @@
                 packingFeedUrl: config.packingFeedUrl || '',
                 deliveryFeedUrl: config.deliveryFeedUrl || '',
                 bcOutboundFeedUrl: config.bcOutboundFeedUrl || '',
+                purchasingPrRoutes: @js($purchasingPrActionRoutes),
                 unreadCount: Number(config.initialUnread || 0),
                 approvalCount: Number(config.initialApprovalCount || 0),
                 activeWoCount: Number(config.initialActiveWoCount || 0),

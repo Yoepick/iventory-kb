@@ -6,6 +6,7 @@ use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\Inventory\DashboardController;
 use App\Http\Controllers\Marketing\SalesOrderController;
 use App\Http\Controllers\Marketing\SalesOrderRevisionController;
+use App\Http\Controllers\Marketing\ShipmentTrackingController;
 use App\Http\Controllers\Master\AlertRoutingController;
 use App\Http\Controllers\Master\BomController;
 use App\Http\Controllers\Master\CurrencyController;
@@ -23,6 +24,8 @@ use App\Http\Controllers\Master\WorkCenterController;
 use App\Http\Controllers\Ppic\StockCheckController;
 use App\Http\Controllers\Ppic\WorkOrderController;
 use App\Http\Controllers\Production\LineWipController;
+use App\Http\Controllers\Purchasing\PurchasingPrController;
+use App\Http\Controllers\purchasing\PurchaseRequisitionController;
 use App\Http\Controllers\Qc\QcInspectionController;
 use App\Http\Controllers\Warehouse\FgPutawayController;
 use App\Http\Controllers\Warehouse\MaterialIssueController;
@@ -88,7 +91,8 @@ Route::middleware(['auth', 'no.back.cache'])->group(function () {
             Route::post('/{role}/permissions/sync', [RoleAccessController::class, 'syncPermissions'])->name('permissions.sync');
             Route::post('/{role}/levels/sync', [RoleAccessController::class, 'syncJobLevels'])->name('levels.sync');
             Route::post('/{role}/warehouses', [RoleAccessController::class, 'syncWarehouses'])->name('warehouses.sync');
-            Route::post('/{role}/work-centers/sync', [RoleAccessController::class, 'syncWorkCenters'])->name('master.roles.work-centers.sync');
+            Route::post('/{role}/work-centers/sync', [RoleAccessController::class, 'syncWorkCenters'])->name('work-centers.sync');
+            Route::post('/{role}/item-categories/sync', [RoleAccessController::class, 'syncItemCategories'])->name('item-categories.sync');
         });
 
         // Karyawan
@@ -151,6 +155,11 @@ Route::middleware(['auth', 'no.back.cache'])->group(function () {
             Route::post('approve', [SalesOrderRevisionController::class, 'approve'])->name('approve');
             Route::post('reject', [SalesOrderRevisionController::class, 'reject'])->name('reject');
         });
+
+        Route::prefix('shipment-tracking')->name('shipment-tracking.')->group(function () {
+            Route::get('/', [ShipmentTrackingController::class, 'index'])->name('index');
+            Route::get('/{salesOrder}/detail', [ShipmentTrackingController::class, 'detail'])->name('detail');
+        });
     });
 
     Route::prefix('alerts')->name('alerts.')->group(function () {
@@ -186,6 +195,15 @@ Route::middleware(['auth', 'no.back.cache'])->group(function () {
         Route::post('stock-check/{salesOrder}/reserve', [StockCheckController::class, 'reserve'])->name('stock-check.reserve');
         Route::post('stock-check/{salesOrder}/notes', [StockCheckController::class, 'updateNotes'])->name('stock-check.notes');
         Route::post('stock-check/{salesOrder}/revision', [StockCheckController::class, 'revision'])->name('stock-check.revision');
+        Route::get('/stock-check/preview-bom', [StockCheckController::class, 'previewBom'])->name('stock-check.preview-bom');
+
+        Route::prefix('purchase-requisitions')->name('purchase-requisitions.')->group(function () {
+            Route::get('/', [PurchaseRequisitionController::class, 'index'])->name('index');
+            Route::post('/manual', [PurchaseRequisitionController::class, 'storeManual'])->name('manual');
+            Route::post('/from-stock-check/{salesOrder}', [PurchaseRequisitionController::class, 'generateFromStockCheck'])->name('from-stock-check');
+            Route::post('/{purchaseRequisition}/submit', [PurchaseRequisitionController::class, 'submit'])->name('submit');
+            Route::post('/{purchaseRequisition}/approve', [PurchaseRequisitionController::class, 'approve'])->name('approve');
+        });
 
         Route::prefix('work-orders')->name('work-orders.')->group(function () {
             Route::get('/', [WorkOrderController::class, 'index'])->name('index');
@@ -210,7 +228,7 @@ Route::middleware(['auth', 'no.back.cache'])->group(function () {
         Route::get('/inspections/{inspection}/pdf', [QcInspectionController::class, 'pdf'])->name('inspections.pdf');
     });
 
-    Route::middleware(['auth'])->prefix('master/alert-routing')->name('master.alert-routing.')->group(function () {
+    Route::prefix('master/alert-routing')->name('master.alert-routing.')->group(function () {
         Route::get('/', [AlertRoutingController::class, 'index'])->name('index');
         Route::post('/', [AlertRoutingController::class, 'store'])->name('store');
         Route::put('/{alertRouting}', [AlertRoutingController::class, 'update'])->name('update');
@@ -241,5 +259,24 @@ Route::middleware(['auth', 'no.back.cache'])->group(function () {
         Route::post('/{bcOutbound}/approve', [\App\Http\Controllers\Customs\BcOutboundController::class, 'approve'])->name('approve');
         Route::post('/{bcOutbound}/release', [\App\Http\Controllers\Customs\BcOutboundController::class, 'release'])->name('release');
         Route::get('/{bcOutbound}/pdf', [\App\Http\Controllers\Customs\BcOutboundController::class, 'pdf'])->name('pdf');
+    });
+
+   Route::prefix('purchasing/pr')->name('purchasing.pr.')->group(function () {
+        Route::get('/', [PurchasingPrController::class, 'index'])->name('index');
+        Route::post('/{purchaseRequisition}/review', [PurchasingPrController::class, 'startReview'])->name('review');
+        Route::post('/{purchaseRequisition}/select-supplier', [PurchasingPrController::class, 'selectSupplier'])->name('select-supplier');
+        Route::post('/{purchaseRequisition}/submit-manager', [PurchasingPrController::class, 'submitToManager'])->name('submit-manager');
+        Route::post('/{purchaseRequisition}/approve', [PurchasingPrController::class, 'approve'])->name('approve');
+        Route::post('/{purchaseRequisition}/reject', [PurchasingPrController::class, 'reject'])->name('reject');
+        Route::get('/{purchaseRequisition}/pdf', [PurchasingPrController::class, 'downloadPdf'])->name('pdf');
+    });
+
+    Route::prefix('purchasing/purchase-requisitions')->name('purchasing.purchase-requisitions.')->group(function () {
+        Route::get('/', [PurchaseRequisitionController::class, 'index'])->name('index');
+        Route::post('/{purchaseRequisition}/approve', [PurchaseRequisitionController::class, 'approve'])->name('approve');
+        Route::put('/{purchaseRequisition}', [PurchaseRequisitionController::class, 'update'])->name('update');
+        Route::delete('/{purchaseRequisition}', [PurchaseRequisitionController::class, 'destroy'])->name('destroy');
+        Route::post('/{purchaseRequisition}/submit', [PurchaseRequisitionController::class, 'submit'])->name('submit');
+        Route::post('/manual', [PurchaseRequisitionController::class, 'storeManual'])->name('manual');
     });
 });

@@ -70,14 +70,14 @@ class RoleAccessController extends Controller
     {
         abort_unless($this->canRole('view'), 403, 'Anda tidak memiliki hak akses View Role.');
 
-        $roles =$this->loadAllRoles();
+        $roles = $this->loadAllRoles();
 
         $permissions = Permission::query()
             ->orderBy('module')
             ->orderBy('action')
             ->get(['id', 'module', 'action', 'code', 'name']);
 
-        $departments =$this->loadAllDepartments();
+        $departments = $this->loadAllDepartments();
 
         $warehouses = Warehouse::query()
             ->orderBy('code')
@@ -89,12 +89,31 @@ class RoleAccessController extends Controller
             if (Schema::hasColumn('work_centers', 'is_active')) {
                 $wcQuery->where('is_active', 1);
             }
-            $workCenters =$wcQuery
+            $workCenters = $wcQuery
                 ->orderBy('code')
                 ->get(['id', 'code', 'name'])
                 ->map(fn ($row) => [
                     'id'   => (int) $row->id,
                     'code' => (string) $row->code,
+                    'name' => (string) $row->name,
+                ])
+                ->values();
+        }
+
+        $itemCategories = collect();
+        if (Schema::hasTable('item_categories')) {
+            $hasCode = Schema::hasColumn('item_categories', 'code');
+            $cols = $hasCode ? ['id', 'code', 'name'] : ['id', 'name'];
+            $catQuery = DB::table('item_categories');
+            if (Schema::hasColumn('item_categories', 'is_active')) {
+                $catQuery->where('is_active', 1);
+            }
+            $itemCategories = $catQuery
+                ->orderBy($hasCode ? 'code' : 'name')
+                ->get($cols)
+                ->map(fn ($row) => [
+                    'id'   => (int) $row->id,
+                    'code' => $hasCode ? (string) ($row->code ?? '') : strtoupper(substr((string) $row->name, 0, 8)),
                     'name' => (string) $row->name,
                 ])
                 ->values();
@@ -120,6 +139,7 @@ class RoleAccessController extends Controller
             'departments',
             'warehouses',
             'workCenters',
+            'itemCategories',
             'stats',
             'abilities'
         ));
@@ -129,7 +149,7 @@ class RoleAccessController extends Controller
     {
         abort_unless($this->canRole('create'), 403, 'Anda tidak memiliki hak akses Create Role.');
 
-        $validated =$request->validate([
+        $validated = $request->validate([
             'code'        => ['required', 'string', 'max:40', 'unique:roles,code'],
             'name'        => ['required', 'string', 'max:100'],
             'description' => ['nullable', 'string'],
@@ -145,11 +165,11 @@ class RoleAccessController extends Controller
         return back()->with('toast', ['title' => 'Berhasil', 'message' => 'Role baru berhasil ditambahkan.']);
     }
 
-    public function update(Request $request, Role$role): RedirectResponse
+    public function update(Request $request, Role $role): RedirectResponse
     {
         abort_unless($this->canRole('update'), 403, 'Anda tidak memiliki hak akses Update Role.');
 
-        $validated =$request->validate([
+        $validated = $request->validate([
             'code'        => ['required', 'string', 'max:40', Rule::unique('roles', 'code')->ignore($role->id)],
             'name'        => ['required', 'string', 'max:100'],
             'description' => ['nullable', 'string'],
@@ -175,10 +195,13 @@ class RoleAccessController extends Controller
             ]);
         }
 
-        $code =$role->code;
+        $code = $role->code;
         DB::transaction(function () use ($role) {
             if (Schema::hasTable('role_work_centers')) {
                 DB::table('role_work_centers')->where('role_id', $role->id)->delete();
+            }
+            if (Schema::hasTable('role_item_categories')) {
+                DB::table('role_item_categories')->where('role_id', $role->id)->delete();
             }
             $role->delete();
         });
@@ -186,24 +209,24 @@ class RoleAccessController extends Controller
         return back()->with('toast', ['title' => 'Terhapus', 'message' => "Role {$code} berhasil dihapus."]);
     }
 
-    public function syncPermissions(Request $request, Role$role): JsonResponse
+    public function syncPermissions(Request $request, Role $role): JsonResponse
     {
         abort_unless($this->canRole('update'), 403, 'Anda tidak memiliki hak akses Update Role.');
 
-        $validated =$request->validate([
+        $validated = $request->validate([
             'permission_ids'   => ['nullable', 'array'],
             'permission_ids.*' => ['integer', 'exists:permissions,id'],
         ]);
 
         $rawIds = collect($validated['permission_ids'] ?? [])
-            ->map(fn ($id) => (int)$id)
-            ->filter(fn ($id) =>$id > 0)
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
             ->unique()
             ->values();
 
         $permissionIds = $this->normalizePermissionIds($rawIds->all());
 
-        DB::transaction(function () use ($role,$permissionIds) {
+        DB::transaction(function () use ($role, $permissionIds) {
             $role->permissions()->sync($permissionIds);
         });
 
@@ -211,7 +234,8 @@ class RoleAccessController extends Controller
             PermissionGate::flush();
         }
 
-        $allRoles = $this->loadAllRoles();$updated = $allRoles->firstWhere('id',$role->id) ?? $this->loadRoleRelations($role);
+        $allRoles = $this->loadAllRoles();
+        $updated = $allRoles->firstWhere('id', $role->id) ?? $this->loadRoleRelations($role);
 
         return response()->json([
             'message' => "Hak akses pada role {$role->code} berhasil disimpan.",
@@ -220,23 +244,24 @@ class RoleAccessController extends Controller
         ]);
     }
 
-    public function syncJobLevels(Request $request, Role$role): JsonResponse
+    public function syncJobLevels(Request $request, Role $role): JsonResponse
     {
         abort_unless($this->canRole('update'), 403, 'Anda tidak memiliki hak akses Update Role.');
 
-        $validated =$request->validate([
+        $validated = $request->validate([
             'job_level_ids'   => ['nullable', 'array'],
             'job_level_ids.*' => ['integer', 'exists:job_levels,id'],
         ]);
 
         $jobLevelIds = collect($validated['job_level_ids'] ?? [])
-            ->map(fn ($id) => (int)$id)
-            ->filter(fn ($id) =>$id > 0)
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
             ->unique()
             ->values()
             ->all();
 
-        if (! empty($jobLevelIds)) {$conflicts = DB::table('job_level_role as jlr')
+        if (! empty($jobLevelIds)) {
+            $conflicts = DB::table('job_level_role as jlr')
                 ->join('roles as r', 'r.id', '=', 'jlr.role_id')
                 ->join('job_levels as jl', 'jl.id', '=', 'jlr.job_level_id')
                 ->leftJoin('departments as d', 'd.id', '=', 'jl.department_id')
@@ -253,7 +278,7 @@ class RoleAccessController extends Controller
                 ->get();
 
             if ($conflicts->isNotEmpty()) {
-                $summary =$conflicts
+                $summary = $conflicts
                     ->map(fn ($c) => "{$c->dept_code}/{$c->level_code} sudah dipakai role {$c->role_code}")
                     ->implode('; ');
 
@@ -264,7 +289,7 @@ class RoleAccessController extends Controller
             }
         }
 
-        DB::transaction(function () use ($role,$jobLevelIds) {
+        DB::transaction(function () use ($role, $jobLevelIds) {
             $role->jobLevels()->sync($jobLevelIds);
         });
 
@@ -272,8 +297,9 @@ class RoleAccessController extends Controller
             PermissionGate::flush();
         }
 
-        $allRoles =$this->loadAllRoles();
-        $updated =$allRoles->firstWhere('id', $role->id) ?? $this->loadRoleRelations($role);$linkedCount = DB::table('job_level_role')->distinct('job_level_id')->count('job_level_id');
+        $allRoles = $this->loadAllRoles();
+        $updated = $allRoles->firstWhere('id', $role->id) ?? $this->loadRoleRelations($role);
+        $linkedCount = DB::table('job_level_role')->distinct('job_level_id')->count('job_level_id');
 
         return response()->json([
             'message'             => "Tautan departemen & level untuk role {$role->code} berhasil disimpan.",
@@ -283,23 +309,23 @@ class RoleAccessController extends Controller
         ]);
     }
 
-    public function syncWarehouses(Request $request, Role$role): JsonResponse
+    public function syncWarehouses(Request $request, Role $role): JsonResponse
     {
         abort_unless($this->canRole('update'), 403, 'Anda tidak memiliki hak akses Update Role.');
 
-        $validated =$request->validate([
+        $validated = $request->validate([
             'warehouse_ids'   => ['nullable', 'array'],
             'warehouse_ids.*' => ['integer', 'exists:warehouses,id'],
         ]);
 
         $warehouseIds = collect($validated['warehouse_ids'] ?? [])
-            ->map(fn ($id) => (int)$id)
-            ->filter(fn ($id) =>$id > 0)
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
             ->unique()
             ->values()
             ->all();
 
-        DB::transaction(function () use ($role,$warehouseIds) {
+        DB::transaction(function () use ($role, $warehouseIds) {
             $role->warehouses()->sync($warehouseIds);
         });
 
@@ -307,7 +333,8 @@ class RoleAccessController extends Controller
             PermissionGate::flush();
         }
 
-        $allRoles = $this->loadAllRoles();$updated = $allRoles->firstWhere('id',$role->id) ?? $this->loadRoleRelations($role);
+        $allRoles = $this->loadAllRoles();
+        $updated = $allRoles->firstWhere('id', $role->id) ?? $this->loadRoleRelations($role);
 
         return response()->json([
             'message' => "Akses gudang untuk role {$role->code} berhasil disimpan.",
@@ -316,11 +343,11 @@ class RoleAccessController extends Controller
         ]);
     }
 
-    public function syncWorkCenters(Request $request, Role$role): JsonResponse
+    public function syncWorkCenters(Request $request, Role $role): JsonResponse
     {
         abort_unless($this->canRole('update'), 403, 'Anda tidak memiliki hak akses Update Role.');
 
-        $validated =$request->validate([
+        $validated = $request->validate([
             'work_center_ids'      => ['nullable', 'array'],
             'work_center_ids.*'    => ['integer', 'exists:work_centers,id'],
             'can_record_wip_ids'   => ['nullable', 'array'],
@@ -328,30 +355,30 @@ class RoleAccessController extends Controller
         ]);
 
         $selectedIds = collect($validated['work_center_ids'] ?? [])
-            ->map(fn ($id) => (int)$id)
-            ->filter(fn ($id) =>$id > 0)
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
             ->unique()
             ->values();
 
         $recordSet = collect($validated['can_record_wip_ids'] ?? [])
-            ->map(fn ($id) => (int)$id)
+            ->map(fn ($id) => (int) $id)
             ->intersect($selectedIds)
             ->flip();
 
         if (Schema::hasTable('role_work_centers')) {
-            DB::transaction(function () use ($role, $selectedIds,$recordSet) {
+            DB::transaction(function () use ($role, $selectedIds, $recordSet) {
                 DB::table('role_work_centers')
                     ->where('role_id', $role->id)
-                    ->when($selectedIds->isNotEmpty(), fn ($q) => $q->whereNotIn('work_center_id',$selectedIds))
+                    ->when($selectedIds->isNotEmpty(), fn ($q) => $q->whereNotIn('work_center_id', $selectedIds))
                     ->delete();
 
                 $now = now();
-                foreach ($selectedIds as$wcId) {
+                foreach ($selectedIds as $wcId) {
                     DB::table('role_work_centers')->updateOrInsert(
-                        ['role_id' => $role->id, 'work_center_id' =>$wcId],
+                        ['role_id' => $role->id, 'work_center_id' => $wcId],
                         [
                             'can_record_wip' => $recordSet->has($wcId) ? 1 : 0,
-                            'updated_at'     =>$now,
+                            'updated_at'     => $now,
                             'created_at'     => $now,
                         ]
                     );
@@ -363,7 +390,8 @@ class RoleAccessController extends Controller
             PermissionGate::flush();
         }
 
-        $allRoles = $this->loadAllRoles();$updated = $allRoles->firstWhere('id',$role->id) ?? $this->loadRoleRelations($role);
+        $allRoles = $this->loadAllRoles();
+        $updated = $allRoles->firstWhere('id', $role->id) ?? $this->loadRoleRelations($role);
 
         return response()->json([
             'message' => "Akses lini / work center untuk role {$role->code} berhasil disimpan.",
@@ -372,9 +400,153 @@ class RoleAccessController extends Controller
         ]);
     }
 
+    public function syncItemCategories(Request $request, Role $role): JsonResponse
+    {
+        abort_unless($this->canRole('update'), 403, 'Anda tidak memiliki hak akses Update Role.');
+
+        $validated = $request->validate([
+            'item_category_ids'   => ['nullable', 'array'],
+            'item_category_ids.*' => ['integer', 'exists:item_categories,id'],
+        ]);
+
+        $selectedIds = collect($validated['item_category_ids'] ?? [])
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
+            ->unique()
+            ->values();
+
+        if (! Schema::hasTable('role_item_categories')) {
+            return response()->json([
+                'message' => 'Tabel role_item_categories belum tersedia di database.',
+            ], 422);
+        }
+
+        $hasCanCreatePr = Schema::hasColumn('role_item_categories', 'can_create_pr');
+        $hasCreatedAt   = Schema::hasColumn('role_item_categories', 'created_at');
+        $hasUpdatedAt   = Schema::hasColumn('role_item_categories', 'updated_at');
+
+        $pivotTable = collect(['role_permission', 'permission_role', 'role_permissions'])
+            ->first(fn ($t) => Schema::hasTable($t));
+
+        try {
+            DB::transaction(function () use (
+                $role,
+                $selectedIds,
+                $hasCanCreatePr,
+                $hasCreatedAt,
+                $hasUpdatedAt,
+                $pivotTable
+            ) {
+                DB::table('role_item_categories')
+                    ->where('role_id', $role->id)
+                    ->when($selectedIds->isNotEmpty(), fn ($q) => $q->whereNotIn('item_category_id', $selectedIds->all()))
+                    ->delete();
+
+                $now = now();
+                foreach ($selectedIds as $catId) {
+                    $values = [];
+                    if ($hasCanCreatePr) {
+                        $values['can_create_pr'] = 1;
+                    }
+                    if ($hasUpdatedAt) {
+                        $values['updated_at'] = $now;
+                    }
+
+                    $exists = DB::table('role_item_categories')
+                        ->where('role_id', $role->id)
+                        ->where('item_category_id', $catId)
+                        ->exists();
+
+                    if ($exists) {
+                        if (! empty($values)) {
+                            DB::table('role_item_categories')
+                                ->where('role_id', $role->id)
+                                ->where('item_category_id', $catId)
+                                ->update($values);
+                        }
+                    } else {
+                        if ($hasCreatedAt) {
+                            $values['created_at'] = $now;
+                        }
+                        DB::table('role_item_categories')->insert(array_merge([
+                            'role_id'          => $role->id,
+                            'item_category_id' => $catId,
+                        ], $values));
+                    }
+                }
+
+                // Sinkronkan juga ke role_permission agar PurchaseRequisitionController konsisten
+                if ($pivotTable && Schema::hasTable('permissions')) {
+                    $allCatPerms = Permission::query()
+                        ->where(function ($q) {
+                            $q->where('code', 'like', 'pr.category.%')
+                                ->orWhere('code', 'like', 'pr_category.%')
+                                ->orWhere('code', 'like', 'item.category.%');
+                        })
+                        ->get(['id', 'code']);
+
+                    $targetPermIds = $allCatPerms
+                        ->filter(function ($perm) use ($selectedIds) {
+                            $norm = strtolower(trim((string) $perm->code));
+                            if (preg_match('/^(?:pr\.category|pr_category|item\.category)\.(?:id\.)?(\d+)$/', $norm, $m)) {
+                                return $selectedIds->contains((int) $m[1]);
+                            }
+                            return false;
+                        })
+                        ->pluck('id')
+                        ->map(fn ($id) => (int) $id)
+                        ->unique()
+                        ->values();
+
+                    $allCatPermIds = $allCatPerms->pluck('id')->map(fn ($id) => (int) $id)->all();
+                    if (! empty($allCatPermIds)) {
+                        DB::table($pivotTable)
+                            ->where('role_id', $role->id)
+                            ->whereIn('permission_id', $allCatPermIds)
+                            ->when($targetPermIds->isNotEmpty(), fn ($q) => $q->whereNotIn('permission_id', $targetPermIds->all()))
+                            ->delete();
+
+                        foreach ($targetPermIds as $permId) {
+                            $existsPerm = DB::table($pivotTable)
+                                ->where('role_id', $role->id)
+                                ->where('permission_id', $permId)
+                                ->exists();
+
+                            if (! $existsPerm) {
+                                DB::table($pivotTable)->insert([
+                                    'role_id'       => $role->id,
+                                    'permission_id' => $permId,
+                                ]);
+                            }
+                        }
+                    }
+                }
+            });
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'message' => 'Gagal menyimpan kategori PR: ' . $e->getMessage(),
+            ], 500);
+        }
+
+        if (method_exists(PermissionGate::class, 'flush')) {
+            PermissionGate::flush();
+        }
+
+        $allRoles = $this->loadAllRoles();
+        $updated = $allRoles->firstWhere('id', $role->id) ?? $this->loadRoleRelations($role);
+
+        return response()->json([
+            'message' => "Akses kategori item PR untuk role {$role->code} berhasil disimpan.",
+            'role'    => $updated,
+            'roles'   => $allRoles,
+        ]);
+    }
+
     private function normalizePermissionIds(array $ids): array
     {
-        $idSet = array_flip(array_map('intval',$ids));
+        $idSet = array_flip(array_map('intval', $ids));
         if (empty($idSet)) {
             return [];
         }
@@ -384,36 +556,38 @@ class RoleAccessController extends Controller
             ->get(['id', 'module', 'action', 'code']);
 
         $byCode = [];
-        foreach ($allPerms as$perm) {
-            $key = strtolower(trim((string)$perm->code));
+        foreach ($allPerms as $perm) {
+            $key = strtolower(trim((string) $perm->code));
             if ($key !== '' && isset($byCode[$key])) {
-                unset($idSet[(int)$perm->id]);
+                unset($idSet[(int) $perm->id]);
                 continue;
             }
-            $byCode[$key] = (int)$perm->id;
+            $byCode[$key] = (int) $perm->id;
         }
 
         $grouped = [];
-        foreach ($allPerms as$perm) {
-            $pid = (int)$perm->id;
+        foreach ($allPerms as $perm) {
+            $pid = (int) $perm->id;
             if (! isset($idSet[$pid])) {
                 continue;
             }
-            $code = strtolower((string)$perm->code);
-            $mod = strtolower((string)$perm->module);
+            $code = strtolower((string) $perm->code);
+            $mod = strtolower((string) $perm->module);
             if (str_starts_with($mod, 'menu_') || str_starts_with($code, 'menu.')) {
                 continue;
-            }$modKey = ($mod === 'master' && str_contains($code, '.'))
+            }
+            $modKey = ($mod === 'master' && str_contains($code, '.'))
                 ? explode('.', $code)[0]
-                :$mod;
+                : $mod;
 
-            $grouped[$modKey][] =$perm;
+            $grouped[$modKey][] = $perm;
         }
 
         $standardActions = ['VIEW', 'CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'APPROVAL', 'CREATE_APPROVE'];
-        foreach ($grouped as $perms) {$hasAll = collect($perms)->contains(function ($p) {
-                $act = strtoupper(trim((string)$p->action));
-                $code = strtolower((string)$p->code);
+        foreach ($grouped as $perms) {
+            $hasAll = collect($perms)->contains(function ($p) {
+                $act = strtoupper(trim((string) $p->action));
+                $code = strtolower((string) $p->code);
 
                 return $act === 'ALL' || str_ends_with($code, '.all');
             });
@@ -422,10 +596,13 @@ class RoleAccessController extends Controller
                 continue;
             }
 
-            foreach ($perms as $p) {$act = strtoupper(trim((string) $p->action));$code = strtolower((string) $p->code);$isAll = $act === 'ALL' || str_ends_with($code, '.all');
+            foreach ($perms as $p) {
+                $act = strtoupper(trim((string) $p->action));
+                $code = strtolower((string) $p->code);
+                $isAll = $act === 'ALL' || str_ends_with($code, '.all');
 
-                if (! $isAll && in_array($act,$standardActions, true)) {
-                    unset($idSet[(int)$p->id]);
+                if (! $isAll && in_array($act, $standardActions, true)) {
+                    unset($idSet[(int) $p->id]);
                 }
             }
         }
@@ -437,7 +614,7 @@ class RoleAccessController extends Controller
     {
         return Department::query()
             ->with([
-                'jobLevels' => fn ($q) =>$q
+                'jobLevels' => fn ($q) => $q
                     ->withCount('employees')
                     ->orderBy('tier_rank')
                     ->orderBy('code'),
@@ -454,12 +631,14 @@ class RoleAccessController extends Controller
         }
 
         if (! Schema::hasTable('role_work_centers') || ! Schema::hasTable('work_centers')) {
-            return $roleList->map(function ($role) {$role->setAttribute('work_centers', []);
+            return $roleList->map(function ($role) {
+                $role->setAttribute('work_centers', []);
                 return $role;
             });
         }
 
-        $roleIds = $roleList->pluck('id')->map(fn ($id) => (int) $id)->all();$rows = DB::table('role_work_centers as rwc')
+        $roleIds = $roleList->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $rows = DB::table('role_work_centers as rwc')
             ->join('work_centers as wc', 'wc.id', '=', 'rwc.work_center_id')
             ->whereIn('rwc.role_id', $roleIds)
             ->orderBy('wc.code')
@@ -473,7 +652,8 @@ class RoleAccessController extends Controller
             ->get()
             ->groupBy('role_id');
 
-        return $roleList->map(function ($role) use ($rows) {$items = collect($rows->get($role->id, []))
+        return $roleList->map(function ($role) use ($rows) {
+            $items = collect($rows->get($role->id, []))
                 ->map(fn ($row) => [
                     'id'             => (int) $row->id,
                     'code'           => (string) $row->code,
@@ -483,7 +663,53 @@ class RoleAccessController extends Controller
                 ->values()
                 ->all();
 
-            $role->setAttribute('work_centers',$items);
+            $role->setAttribute('work_centers', $items);
+            return $role;
+        });
+    }
+
+    private function attachItemCategoriesToRoles($roles)
+    {
+        $roleList = collect($roles);
+        if ($roleList->isEmpty()) {
+            return $roleList;
+        }
+
+        if (! Schema::hasTable('role_item_categories') || ! Schema::hasTable('item_categories')) {
+            return $roleList->map(function ($role) {
+                $role->setAttribute('item_categories', []);
+                return $role;
+            });
+        }
+
+        $roleIds = $roleList->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $hasCode = Schema::hasColumn('item_categories', 'code');
+
+        $rows = DB::table('role_item_categories as ric')
+            ->join('item_categories as ic', 'ic.id', '=', 'ric.item_category_id')
+            ->whereIn('ric.role_id', $roleIds)
+            ->where('ric.can_create_pr', 1)
+            ->orderBy($hasCode ? 'ic.code' : 'ic.name')
+            ->select(array_values(array_filter([
+                'ric.role_id',
+                'ic.id',
+                $hasCode ? 'ic.code' : null,
+                'ic.name',
+            ])))
+            ->get()
+            ->groupBy('role_id');
+
+        return $roleList->map(function ($role) use ($rows, $hasCode) {
+            $items = collect($rows->get($role->id, []))
+                ->map(fn ($row) => [
+                    'id'   => (int) $row->id,
+                    'code' => $hasCode ? (string) ($row->code ?? '') : strtoupper(substr((string) $row->name, 0, 8)),
+                    'name' => (string) $row->name,
+                ])
+                ->values()
+                ->all();
+
+            $role->setAttribute('item_categories', $items);
             return $role;
         });
     }
@@ -492,42 +718,44 @@ class RoleAccessController extends Controller
     {
         $roles = Role::query()
             ->with([
-                'permissions' => fn ($q) =>$q
+                'permissions' => fn ($q) => $q
                     ->select('permissions.id', 'module', 'action', 'code', 'name')
                     ->orderBy('module')
                     ->orderBy('action'),
-                'jobLevels' => fn ($q) =>$q
+                'jobLevels' => fn ($q) => $q
                     ->with('department:id,code,name')
                     ->withCount('employees')
                     ->orderBy('department_id')
                     ->orderBy('tier_rank'),
-                'warehouses' => fn ($q) =>$q
+                'warehouses' => fn ($q) => $q
                     ->select('warehouses.id', 'code', 'name', 'is_mrp_included')
                     ->orderBy('code'),
             ])
             ->orderBy('code')
             ->get();
 
-        return $this->attachWorkCentersToRoles($roles)->values();
+        $roles = $this->attachWorkCentersToRoles($roles);
+        return $this->attachItemCategoriesToRoles($roles)->values();
     }
 
     private function loadRoleRelations(Role $role): Role
     {
         $role->load([
-            'permissions' => fn ($q) =>$q
+            'permissions' => fn ($q) => $q
                 ->select('permissions.id', 'module', 'action', 'code', 'name')
                 ->orderBy('module')
                 ->orderBy('action'),
-            'jobLevels' => fn ($q) =>$q
+            'jobLevels' => fn ($q) => $q
                 ->with('department:id,code,name')
                 ->withCount('employees')
                 ->orderBy('department_id')
                 ->orderBy('tier_rank'),
-            'warehouses' => fn ($q) =>$q
+            'warehouses' => fn ($q) => $q
                 ->select('warehouses.id', 'code', 'name', 'is_mrp_included')
                 ->orderBy('code'),
         ]);
 
-        return $this->attachWorkCentersToRoles(collect([$role]))->first();
+        $collection = $this->attachWorkCentersToRoles(collect([$role]));
+        return $this->attachItemCategoriesToRoles($collection)->first();
     }
 }
