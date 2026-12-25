@@ -17,7 +17,81 @@
         </div>
     @endif
 
-    {{-- Header & Filter --}}
+    <div
+        x-show="productionAlerts.length > 0"
+        x-cloak
+        class="rounded-2xl border border-indigo-200 bg-indigo-50/80 p-4 shadow-sm space-y-2.5"
+    >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+                <span class="inline-flex h-2.5 w-2.5 rounded-full bg-indigo-600 animate-pulse"></span>
+                <h2 class="text-xs font-bold text-indigo-950 uppercase tracking-wide">
+                    Notifikasi Terbaru dari Produksi
+                </h2>
+                <span
+                    class="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold"
+                    x-text="productionAlerts.length"
+                ></span>
+            </div>
+            <div class="flex items-center gap-2 text-[11px]">
+                <button
+                    type="button"
+                    @click="syncAlerts()"
+                    class="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 font-semibold hover:bg-indigo-100 transition"
+                >
+                    Refresh
+                </button>
+                <button
+                    type="button"
+                    @click="markAllProductionRead()"
+                    class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-500 transition"
+                >
+                    Tandai Dibaca
+                </button>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <template x-for="alert in productionAlerts.slice(0, 4)" :key="alert.id">
+                <div class="rounded-xl bg-white border border-indigo-100 p-3 flex items-start justify-between gap-3 text-xs">
+                    <div class="min-w-0">
+                        <div class="flex items-center gap-1.5">
+                            <span
+                                class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase"
+                                :class="{
+                                    'bg-emerald-100 text-emerald-800': alert.severity === 'success',
+                                    'bg-amber-100 text-amber-800': alert.severity === 'warning',
+                                    'bg-rose-100 text-rose-800': alert.severity === 'danger',
+                                    'bg-sky-100 text-sky-800': !['success','warning','danger'].includes(alert.severity)
+                                }"
+                                x-text="alert.event_type || 'PRODUCTION'"
+                            ></span>
+                            <span class="text-[10px] text-slate-400" x-text="alert.created_human || ''"></span>
+                        </div>
+                        <p class="font-bold text-slate-900 mt-1 truncate" x-text="alert.title"></p>
+                        <p class="text-[11px] text-slate-600 line-clamp-2" x-text="alert.message"></p>
+                    </div>
+                    <div class="flex flex-col items-end gap-1 shrink-0">
+                        <a
+                            :href="alert.action_url || @js(route('qc.inspections.index'))"
+                            @click="markAlertRead(alert.id)"
+                            class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-semibold hover:bg-slate-800"
+                        >
+                            Buka
+                        </a>
+                        <button
+                            type="button"
+                            @click="markAlertRead(alert.id)"
+                            class="text-[10px] text-slate-400 hover:text-slate-700"
+                        >
+                            Tutup
+                        </button>
+                    </div>
+                </div>
+            </template>
+        </div>
+    </div>
+
     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <div class="flex flex-wrap items-center gap-1.5">
             @foreach (['ALL' => 'Semua', 'PENDING' => 'Pending', 'HOLD' => 'Hold', 'PARTIAL' => 'Partial', 'PASSED' => 'Passed', 'REJECT' => 'Reject'] as $k => $label)
@@ -43,7 +117,6 @@
         </form>
     </div>
 
-    {{-- KPI Summary --}}
     <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
         @php
             $cards = [
@@ -68,7 +141,6 @@
         @endforeach
     </div>
 
-    {{-- Tabel Antrean QC --}}
     <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
         <div class="overflow-x-auto">
             <table class="min-w-full divide-y divide-slate-200 text-xs">
@@ -87,7 +159,16 @@
                 <tbody class="divide-y divide-slate-100">
                     @forelse ($inspections as $row)
                         @php
-                            $badge = match ($row->status) {
+                            $statusUpper = strtoupper((string) ($row->status ?? 'PENDING'));
+                            $isFinalPassed = $statusUpper === 'PASSED';
+                            $qtyPass = (float) ($row->qty_pass ?? 0);
+                            $qtyPutaway = (float) ($row->qty_putaway ?? 0);
+                            $remainingPutaway = max(0, $qtyPass - $qtyPutaway);
+                            $fgPutawayUrl = \Illuminate\Support\Facades\Route::has('warehouse.fg-putaway.index')
+                                ? route('warehouse.fg-putaway.index', ['tab' => 'queue', 'q' => $row->inspection_number])
+                                : null;
+
+                            $badge = match ($statusUpper) {
                                 'PASSED'  => 'bg-emerald-100 text-emerald-800',
                                 'PARTIAL' => 'bg-sky-100 text-sky-800',
                                 'HOLD'    => 'bg-amber-100 text-amber-800',
@@ -97,8 +178,28 @@
                             $highlighted = (string) request('highlight') === (string) $row->id;
                             $woNumber = $row->workOrder?->wo_number ?? ('WO#' . $row->work_order_id);
                             $itemId = $row->workOrder?->item_id ?? null;
+                            $modalPayload = [
+                                'id'          => $row->id,
+                                'number'      => $row->inspection_number,
+                                'wo'          => $woNumber,
+                                'itemId'      => $itemId ? (int) $itemId : null,
+                                'status'      => $statusUpper,
+                                'qtyPutaway'  => $qtyPutaway,
+                                'wip'         => (int) $row->qty_from_wip,
+                                'pass'        => (int) $row->qty_pass,
+                                'reject'      => (int) $row->qty_reject,
+                                'hold'        => (int) $row->qty_hold,
+                                'parameterId' => $row->qc_parameter_id ? (int) $row->qc_parameter_id : null,
+                                'reason'      => $row->defect_reason ?? '',
+                                'notes'       => $row->notes ?? '',
+                                'action'      => route('qc.inspections.inspect', $row),
+                            ];
                         @endphp
-                        <tr class="{{ $highlighted ? 'bg-indigo-50/70' : 'hover:bg-slate-50/70' }}">
+                        <tr
+                            id="qc-row-{{ $row->id }}"
+                            data-qc-payload='@json($modalPayload)'
+                            class="{{ $highlighted ? 'bg-indigo-50/70 ring-1 ring-inset ring-indigo-300' : 'hover:bg-slate-50/70' }}"
+                        >
                             <td class="px-4 py-3">
                                 <div class="font-semibold text-slate-900 font-mono">{{ $row->inspection_number }}</div>
                                 <div class="text-[11px] text-slate-500">{{ $woNumber }}</div>
@@ -114,33 +215,56 @@
                             <td class="px-4 py-3 text-right font-semibold text-rose-700">{{ number_format($row->qty_reject) }}</td>
                             <td class="px-4 py-3 text-right font-semibold text-amber-700">{{ number_format($row->qty_hold) }}</td>
                             <td class="px-4 py-3">
-                                <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold {{ $badge }}">{{ $row->status }}</span>
+                                <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold {{ $badge }}">{{ $statusUpper }}</span>
                             </td>
                             <td class="px-4 py-3 text-right">
-                                @if ($canInspect)
-                                    <button
-                                        type="button"
-                                        @click="openModal({
-                                            id: {{ $row->id }},
-                                            number: @js($row->inspection_number),
-                                            wo: @js($woNumber),
-                                            itemId: {{ $itemId ? (int) $itemId : 'null' }},
-                                            wip: {{ (int) $row->qty_from_wip }},
-                                            pass: {{ (int) $row->qty_pass }},
-                                            reject: {{ (int) $row->qty_reject }},
-                                            hold: {{ (int) $row->qty_hold }},
-                                            parameterId: {{ $row->qc_parameter_id ? (int) $row->qc_parameter_id : 'null' }},
-                                            reason: @js($row->defect_reason ?? ''),
-                                            notes: @js($row->notes ?? ''),
-                                            action: @js(route('qc.inspections.inspect', $row))
-                                        })"
-                                        class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-500 transition"
+                                <div class="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                                    <a
+                                        href="{{ route('qc.inspections.pdf', $row) }}"
+                                        target="_blank"
+                                        rel="noopener"
+                                        class="px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-100 transition"
                                     >
-                                        Inspeksi
-                                    </button>
-                                @else
-                                    <span class="text-slate-400">Read-only</span>
-                                @endif
+                                        PDF
+                                    </a>
+
+                                    @if ($isFinalPassed)
+                                        @if ($remainingPutaway > 0 && $fgPutawayUrl)
+                                            <a
+                                                href="{{ $fgPutawayUrl }}"
+                                                class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-500 transition"
+                                            >
+                                                Putaway ({{ number_format($remainingPutaway, 0) }})
+                                            </a>
+                                        @else
+                                            <span class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                                                Selesai
+                                            </span>
+                                        @endif
+
+                                        @if (!empty($canReinspect) && $canReinspect && $qtyPutaway <= 0)
+                                            <button
+                                                type="button"
+                                                @click='openModal(@json($modalPayload), true)'
+                                                class="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 font-semibold hover:bg-amber-100 transition cursor-pointer"
+                                            >
+                                                Re-Inspeksi
+                                            </button>
+                                        @endif
+                                    @else
+                                        @if ($canInspect)
+                                            <button
+                                                type="button"
+                                                @click='openModal(@json($modalPayload), false)'
+                                                class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-500 transition cursor-pointer"
+                                            >
+                                                Inspeksi
+                                            </button>
+                                        @else
+                                            <span class="text-slate-400">Read-only</span>
+                                        @endif
+                                    @endif
+                                </div>
                             </td>
                         </tr>
                     @empty
@@ -158,7 +282,6 @@
         </div>
     </div>
 
-    {{-- Modal Inspeksi + Standar QC --}}
     <template x-teleport="body">
         <div
             x-cloak
@@ -169,7 +292,7 @@
             <div @click.outside="closeModal()" class="bg-white rounded-2xl max-w-xl w-full overflow-hidden shadow-2xl text-xs">
                 <div class="px-5 py-4 bg-slate-950 text-white flex items-start justify-between gap-3">
                     <div>
-                        <h2 class="text-sm font-bold" x-text="'Inspeksi ' + active.number"></h2>
+                        <h2 class="text-sm font-bold" x-text="(isReinspect ? 'Re-Inspeksi ' : 'Inspeksi ') + active.number"></h2>
                         <p class="text-[11px] text-slate-400" x-text="active.wo + ' • Target WIP: ' + active.wip"></p>
                     </div>
                     <button type="button" @click="closeModal()" class="text-slate-400 hover:text-white">✕</button>
@@ -177,8 +300,16 @@
 
                 <form :action="active.action" method="POST" class="p-5 space-y-4">
                     @csrf
+                    <input type="hidden" name="force_reinspect" :value="isReinspect ? '1' : '0'">
 
-                    {{-- Standar QC & Toleransi --}}
+                    <div
+                        x-show="isReinspect"
+                        x-cloak
+                        class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] text-amber-900"
+                    >
+                        Mode <strong>Re-Inspeksi</strong> aktif. Batch ini sebelumnya berstatus <strong>PASSED</strong> dan belum masuk FG Putaway.
+                    </div>
+
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                             <label class="block font-semibold text-slate-700 mb-1">Standar QC (Opsional)</label>
@@ -225,7 +356,6 @@
                         Peringatan: rasio Reject + Hold melewati toleransi standar QC. Tetap bisa disimpan sesuai disposisi aktual.
                     </div>
 
-                    {{-- Input Qty --}}
                     <div class="grid grid-cols-3 gap-3">
                         <div>
                             <label class="block font-semibold text-emerald-700 mb-1">Qty Pass</label>
@@ -241,7 +371,6 @@
                         </div>
                     </div>
 
-                    {{-- Kalkulasi & Prediksi Status --}}
                     <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2">
                         <div class="flex items-center justify-between">
                             <span class="text-slate-600">Total Diperiksa / WIP</span>
@@ -271,10 +400,10 @@
                         <button type="button" @click="closeModal()" class="px-4 py-2 rounded-xl border border-slate-300 font-medium text-slate-700">Batal</button>
                         <button
                             type="submit"
-                            :disabled="totalChecked() > active.wip || totalChecked() === 0"
+                            :disabled="totalChecked() > active.wip || totalChecked() === 0 || (active.status === 'PASSED' && !isReinspect)"
                             class="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold hover:bg-indigo-500 disabled:opacity-40"
                         >
-                            Simpan Hasil QC
+                            <span x-text="isReinspect ? 'Simpan Re-Inspeksi' : 'Simpan Hasil QC'"></span>
                         </button>
                     </div>
                 </form>
@@ -287,11 +416,121 @@
 function qcInspectionBoard() {
     return {
         modalOpen: false,
+        isReinspect: false,
+        canInspect: @js($canInspect),
+        canReinspect: @js($canReinspect ?? false),
         parameters: @js($qcParameters),
-        active: { id: null, number: '', wo: '', itemId: null, wip: 0, action: '' },
+        productionAlerts: @js($productionAlerts ?? []),
+        feedUrl: @js(\Illuminate\Support\Facades\Route::has('qc.inspections.feed') ? route('qc.inspections.feed') : ''),
+        alertsFeedUrl: @js(\Illuminate\Support\Facades\Route::has('alerts.feed') ? route('alerts.feed') : ''),
+        readAllUrl: @js(\Illuminate\Support\Facades\Route::has('alerts.read-all') ? route('alerts.read-all') : ''),
+        readBaseUrl: @js(url('/alerts')),
+        lastPendingCount: Number(@js($summary['pending'] ?? 0)),
+        pollTimer: null,
+        active: { id: null, number: '', wo: '', itemId: null, status: 'PENDING', qtyPutaway: 0, wip: 0, action: '' },
         form: { qc_parameter_id: '', pass: 0, reject: 0, hold: 0, reason: '', notes: '' },
-        openModal(item) {
-            this.active = item;
+
+        init() {
+            @if (session('toast'))
+                window.dispatchEvent(new CustomEvent('inv-alerts-refresh'));
+            @endif
+
+            const highlightId = @js(request('highlight'));
+            const openModalFlag = @js(request('open_modal'));
+            if (highlightId && this.canInspect) {
+                const row = document.getElementById('qc-row-' + highlightId);
+                if (row && row.dataset.qcPayload) {
+                    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    const payload = JSON.parse(row.dataset.qcPayload);
+                    const isPassed = String(payload.status || '').toUpperCase() === 'PASSED';
+                    if (String(openModalFlag) === '1' && !isPassed) {
+                        this.openModal(payload, false);
+                    }
+                }
+            }
+
+            window.addEventListener('inv-alerts-refresh', () => this.syncAlerts());
+            this.pollTimer = setInterval(() => this.syncAlerts(), 25000);
+        },
+
+        csrfToken() {
+            return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+        },
+
+        async syncAlerts() {
+            try {
+                if (this.alertsFeedUrl) {
+                    const res = await fetch(this.alertsFeedUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+                    if (res.ok) {
+                        const data = await res.json();
+                        const list = Array.isArray(data.items) ? data.items : (Array.isArray(data.alerts) ? data.alerts : []);
+                        this.productionAlerts = list.filter((item) => {
+                            const mod = String(item.module || '').toUpperCase();
+                            const evt = String(item.event_type || '').toUpperCase();
+                            return mod === 'PRODUCTION' || evt.includes('WO_COMPLETED') || evt.includes('SCRAP');
+                        });
+                    }
+                }
+
+                if (this.feedUrl) {
+                    const qcRes = await fetch(this.feedUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+                    if (qcRes.ok) {
+                        const qcData = await qcRes.json();
+                        const nextPending = Number(qcData.pending_qc_count ?? this.lastPendingCount);
+                        if (nextPending > this.lastPendingCount && !this.modalOpen) {
+                            this.lastPendingCount = nextPending;
+                            window.location.reload();
+                            return;
+                        }
+                        this.lastPendingCount = nextPending;
+                    }
+                }
+            } catch (_) {}
+        },
+
+        async markAlertRead(alertId) {
+            this.productionAlerts = this.productionAlerts.filter((a) => Number(a.id) !== Number(alertId));
+            if (!alertId) return;
+            try {
+                await fetch(`${this.readBaseUrl}/${alertId}/read`, {
+                    method: 'POST',
+                    headers: {
+                        'X-CSRF-TOKEN': this.csrfToken(),
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                });
+                window.dispatchEvent(new CustomEvent('inv-alerts-refresh'));
+            } catch (_) {}
+        },
+
+        async markAllProductionRead() {
+            this.productionAlerts = [];
+            if (!this.readAllUrl) return;
+            try {
+                await fetch(this.readAllUrl, {
+                    method: 'POST',
+                    headers: {
+                        'X-CSRF-TOKEN': this.csrfToken(),
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                });
+                window.dispatchEvent(new CustomEvent('inv-alerts-refresh'));
+            } catch (_) {}
+        },
+
+        openModal(item, reinspect = false) {
+            const statusUpper = String(item.status || '').toUpperCase();
+            if (statusUpper === 'PASSED' && (!reinspect || !this.canReinspect || Number(item.qtyPutaway || 0) > 0)) {
+                return;
+            }
+
+            this.active = {
+                ...item,
+                status: statusUpper,
+                qtyPutaway: Number(item.qtyPutaway || 0),
+            };
+            this.isReinspect = Boolean(reinspect);
+
             let matchedParamId = item.parameterId ? String(item.parameterId) : '';
             if (!matchedParamId && item.itemId) {
                 const byItem = this.parameters.find((p) => Number(p.item_id) === Number(item.itemId));
@@ -310,6 +549,7 @@ function qcInspectionBoard() {
         },
         closeModal() {
             this.modalOpen = false;
+            this.isReinspect = false;
             window.dispatchEvent(new CustomEvent('inv-modal-toggle', { detail: { open: false } }));
         },
         activeParameter() {

@@ -50,6 +50,16 @@
     $stockCheckRevTemplate = $hasStockCheckRevRoute
         ? route('ppic.stock-check.revision', ['salesOrder' => '__SO__'])
         : '';
+
+    $blockedCancelStatuses = [
+        'STOCK_CHECK',
+        'RESERVED',
+        'IN_PRODUCTION',
+        'PARTIAL_DELIVERED',
+        'DELIVERED',
+        'CANCELLED',
+        'CANCEL_REQUESTED',
+    ];
 @endphp
 
 <div
@@ -91,7 +101,11 @@
                 'APPROVED' => 'Approved',
                 'STOCK_CHECK' => 'Stock Check',
                 'RESERVED' => 'Reserved',
+                'IN_PRODUCTION' => 'In Production',
+                'READY_TO_SHIP' => 'Ready to Ship',
+                'PARTIAL_DELIVERED' => 'Partial Deliv.',
                 'REJECTED' => 'Rejected',
+                'CANCEL_REQUESTED' => 'Req. Cancel',
                 'CANCELLED' => 'Cancelled',
                 'DELIVERED' => 'Delivered',
             ] as $k => $lbl)
@@ -140,13 +154,17 @@
                             <td class="px-4 py-3 font-mono">{{ $o->delivery_date?->format('d/m/Y') }}</td>
                             <td class="px-4 py-3 text-right font-mono font-bold text-indigo-700">{{ $o->currency_code }} {{ number_format($o->grand_total, 2) }}</td>
                             <td class="px-4 py-3 text-center">
-                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold {{ match($soStatus) {
-                                    'APPROVED', 'RESERVED' => 'bg-emerald-100 text-emerald-800',
-                                    'STOCK_CHECK' => 'bg-indigo-100 text-indigo-800',
-                                    'PENDING_APPROVAL', 'PENDING_MKT_APPROVAL' => 'bg-amber-100 text-amber-800',
-                                    'REVISION_REQUESTED', 'REVISION_REJECTED' => 'bg-orange-100 text-orange-800',
-                                    'REJECTED', 'CANCELLED' => 'bg-rose-100 text-rose-800',
-                                    default => 'bg-slate-100 text-slate-700',
+                                <span class="px-2.5 py-0.5 rounded-full border text-[10px] font-bold {{ match($soStatus) {
+                                    'APPROVED', 'RESERVED' => 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                                    'DELIVERED' => 'bg-emerald-100 text-emerald-800 border-emerald-300',
+                                    'PARTIAL_DELIVERED' => 'bg-teal-50 text-teal-700 border-teal-200',
+                                    'READY_TO_SHIP' => 'bg-violet-50 text-violet-700 border-violet-200',
+                                    'IN_PRODUCTION' => 'bg-indigo-50 text-indigo-700 border-indigo-200',
+                                    'STOCK_CHECK' => 'bg-sky-50 text-sky-700 border-sky-200',
+                                    'PENDING_APPROVAL', 'PENDING_MKT_APPROVAL' => 'bg-amber-50 text-amber-700 border-amber-200',
+                                    'REVISION_REQUESTED', 'REVISION_REJECTED' => 'bg-orange-50 text-orange-700 border-orange-200',
+                                    'REJECTED', 'CANCELLED', 'CANCEL_REQUESTED' => 'bg-rose-50 text-rose-700 border-rose-200',
+                                    default => 'bg-slate-100 text-slate-700 border-slate-200',
                                 } }}">{{ $soStatus }}</span>
                             </td>
                             <td class="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
@@ -267,7 +285,7 @@
                                     </button>
                                 @endif
 
-                               @if (! in_array($soStatus, ['STOCK_CHECK', 'RESERVED', 'DELIVERED', 'CANCELLED'], true) && ($abilities['cancel'] ?? false))
+                                @if (! in_array($soStatus, $blockedCancelStatuses, true) && ($abilities['cancel'] ?? false))
                                     <button
                                         type="button"
                                         @click="openCancel({{ $o->id }})"
@@ -387,7 +405,6 @@
                         </div>
                         <template x-for="(row, idx) in form.items" :key="row._key">
                             <div class="grid grid-cols-12 gap-2 items-start">
-                                {{-- Searchable Combo Box: Item Produk Jadi --}}
                                 <div class="col-span-4 relative" @click.outside="row.comboOpen = false">
                                     <input type="hidden" :name="`items[${idx}][item_id]`" :value="row.item_id" required>
                                     <div class="relative">
@@ -574,7 +591,7 @@
                 <form :action="cancelModal.action" method="POST" class="p-5 space-y-3">
                     @csrf
                     <p class="text-slate-600">
-                        Jika SO sudah berada di <strong>STOCK_CHECK</strong> atau <strong>RESERVED</strong>, pembatalan akan melepas reservasi stok terkait dan memberi tahu PPIC.
+                        Pembatalan SO yang sudah disetujui akan mengajukan approval batal dan memberi tahu tim terkait.
                     </p>
                     <div>
                         <label class="font-semibold">Alasan Pembatalan</label>

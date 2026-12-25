@@ -199,6 +199,60 @@ class LineWipController extends Controller
         return in_array($workCenterId, $allowed, true);
     }
 
+    /**
+     * Fallback dinamis penerima alert QC agar tidak bergantung pada employee_id tertentu.
+     *
+     * @return array<int, int>
+     */
+    private function resolveQcFallbackEmployeeIds(): array
+    {
+        $ids = collect();
+        $roleCodes = ['QC_INSPECTOR', 'QC_MANAGER', 'QC_STAFF', 'QC_ADMIN'];
+
+        if (
+            Schema::hasTable('employees')
+            && Schema::hasTable('job_level_roles')
+            && Schema::hasTable('roles')
+        ) {
+            $query = DB::table('employees as e')
+                ->join('job_level_roles as jlr', 'jlr.job_level_id', '=', 'e.job_level_id')
+                ->join('roles as r', 'r.id', '=', 'jlr.role_id')
+                ->whereIn(DB::raw('UPPER(r.code)'), $roleCodes);
+
+            if (Schema::hasColumn('employees', 'is_active')) {
+                $query->where('e.is_active', 1);
+            }
+            if (Schema::hasColumn('employees', 'deleted_at')) {
+                $query->whereNull('e.deleted_at');
+            }
+
+            $ids = $ids->merge($query->pluck('e.id'));
+        }
+
+        if (
+            Schema::hasTable('employee_roles')
+            && Schema::hasTable('roles')
+        ) {
+            $pivotIds = DB::table('employee_roles as er')
+                ->join('roles as r', 'r.id', '=', 'er.role_id')
+                ->whereIn(DB::raw('UPPER(r.code)'), $roleCodes)
+                ->pluck('er.employee_id');
+
+            $ids = $ids->merge($pivotIds);
+        }
+
+        $envIds = collect(explode(',', (string) config('services.qc.fallback_employee_ids', env('QC_FALLBACK_EMPLOYEE_IDS', ''))))
+            ->map(fn ($v) => (int) trim($v))
+            ->filter(fn ($v) => $v > 0);
+
+        return $ids->merge($envIds)
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0)
+            ->unique()
+            ->values()
+            ->all();
+    }
+
     public function index(Request $request): View
     {
         abort_unless($this->canAccess('view'), 403, 'Anda tidak memiliki akses ke WIP per Line.');
@@ -530,21 +584,45 @@ class LineWipController extends Controller
                 'inspection_number'  => $qcNumber,
             ];
 
+            $alertTitle = $isDone
+                ? "WO Selesai (Antrean QC): {$wo->wo_number}"
+                : "Alert Scrap Tinggi: {$wo->wo_number}";
+            $alertMessage = $isDone
+                ? "Output final tercapai pada line WC-{$wcId} ({$shiftLabel}). Masuk antrean QC ({$qcNumber}) sebelum FG putaway."
+                : "Scrap tercatat {$scrapQty} (Good {$goodQty}) pada WC-{$wcId} ({$shiftLabel}).";
+            $alertSeverity = $isDone ? 'success' : 'warning';
+            $alertEvent = $isDone ? 'WO_COMPLETED_FOR_QC' : 'WIP_HIGH_SCRAP';
+            $dedupeKey = 'line_wip:' . ($isDone ? 'done' : 'scrap') . ":{$workOrderId}:" . now()->format('YmdHi');
+
             $this->alerts->notifyPermissionHolders(
                 $permissions,
                 'PRODUCTION',
-                $isDone ? 'WO_COMPLETED_FOR_QC' : 'WIP_HIGH_SCRAP',
-                $isDone
-                    ? "WO Selesai (Antrean QC): {$wo->wo_number}"
-                    : "Alert Scrap Tinggi: {$wo->wo_number}",
-                $isDone
-                    ? "Output final tercapai pada line WC-{$wcId} ({$shiftLabel}). Masuk antrean QC ({$qcNumber}) sebelum FG putaway."
-                    : "Scrap tercatat {$scrapQty} (Good {$goodQty}) pada WC-{$wcId} ({$shiftLabel}).",
-                $isDone ? 'success' : 'warning',
+                $alertEvent,
+                $alertTitle,
+                $alertMessage,
+                $alertSeverity,
                 $targetUrl,
-                'line_wip:' . ($isDone ? 'done' : 'scrap') . ":{$workOrderId}:" . now()->format('YmdHi'),
+                $dedupeKey,
                 $meta
             );
+
+            if ($isDone) {
+                $qcRecipientIds = $this->resolveQcFallbackEmployeeIds();
+
+                foreach ($qcRecipientIds as $qcEmpId) {
+                    $this->alerts->notifyEmployee(
+                        employeeId: $qcEmpId,
+                        module: 'PRODUCTION',
+                        eventType: 'WO_COMPLETED_FOR_QC',
+                        title: $alertTitle,
+                        message: $alertMessage,
+                        severity: 'success',
+                        actionUrl: $targetUrl,
+                        dedupeKey: "line_wip:done:qc_emp:{$qcEmpId}:{$workOrderId}:" . now()->format('YmdHi'),
+                        meta: $meta
+                    );
+                }
+            }
         }
 
         return redirect()

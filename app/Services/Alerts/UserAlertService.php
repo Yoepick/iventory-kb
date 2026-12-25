@@ -93,7 +93,8 @@ class UserAlertService
     }
 
     /**
-     * Kirim alert ke semua karyawan aktif yang memiliki salah satu permission code.
+     * Kirim alert berdasarkan aturan DB (alert_routing_rules) jika tersedia;
+     * jika belum ada aturan aktif atau hasil routing kosong, fallback ke pemegang permission.
      */
     public function notifyPermissionHolders(
         array $permissionCodes,
@@ -110,96 +111,75 @@ class UserAlertService
             return;
         }
 
-        $codes = $this->expandPermissionCodes($permissionCodes);
-        $recipientIds = collect();
+        $routed = $this->resolveRoutingRecipients($module, $eventType, $meta);
+        $finalIds = collect();
 
-        $activeEmployeesQuery = Employee::query();
-        if (Schema::hasColumn('employees', 'is_active')) {
-            $activeEmployeesQuery->where('is_active', true);
+        if ($routed !== null) {
+            $recipientIds = collect($routed['recipient_ids']);
+
+            if (! empty($routed['notify_actor'])) {
+                $actorId = $this->resolveActorEmployeeId($meta);
+                if ($actorId > 0) {
+                    $recipientIds->push($actorId);
+                }
+            }
+
+            $finalIds = $recipientIds
+                ->map(fn ($id) => (int) $id)
+                ->filter(fn ($id) => $id > 0)
+                ->unique()
+                ->values();
         }
 
-        // 1. Cek via Eloquent (jobLevel -> roles -> permissions)
-        $activeEmployeesQuery
-            ->select(['id', 'job_level_id'])
-            ->with(['jobLevel:id', 'jobLevel.roles:id,code', 'jobLevel.roles.permissions:id,code'])
-            ->chunkById(200, function ($chunk) use ($codes, &$recipientIds) {
-                foreach ($chunk as $emp) {
-                    if (method_exists($emp, 'hasRole') && $emp->hasRole('SUPER_ADMIN')) {
-                        $recipientIds->push($emp->id);
-                        continue;
-                    }
+        if ($finalIds->isEmpty()) {
+            $codes = $this->expandPermissionCodes($permissionCodes);
+            $recipientIds = collect($this->employeeIdsByPermissionCodes($codes));
 
-                    if (method_exists($emp, 'hasPermission')) {
-                        $matched = false;
-                        foreach ($codes as $code) {
-                            if ($emp->hasPermission($code)) {
-                                $matched = true;
-                                break;
-                            }
-                        }
-                        if ($matched) {
+            $activeEmployeesQuery = Employee::query();
+            if (Schema::hasColumn('employees', 'is_active')) {
+                $activeEmployeesQuery->where('is_active', true);
+            }
+
+            $activeEmployeesQuery
+                ->select(['id', 'job_level_id'])
+                ->with(['jobLevel:id', 'jobLevel.roles:id,code', 'jobLevel.roles.permissions:id,code'])
+                ->chunkById(200, function ($chunk) use ($codes, &$recipientIds) {
+                    foreach ($chunk as $emp) {
+                        if (method_exists($emp, 'hasRole') && $emp->hasRole('SUPER_ADMIN')) {
                             $recipientIds->push($emp->id);
                             continue;
                         }
+
+                        if (method_exists($emp, 'hasPermission')) {
+                            $matched = false;
+                            foreach ($codes as $code) {
+                                if ($emp->hasPermission($code)) {
+                                    $matched = true;
+                                    break;
+                                }
+                            }
+                            if ($matched) {
+                                $recipientIds->push($emp->id);
+                                continue;
+                            }
+                        }
+
+                        $rolePerms = collect($emp->jobLevel?->roles ?? [])
+                            ->flatMap(fn ($r) => $r->permissions ?? collect())
+                            ->map(fn ($p) => strtolower(trim((string) ($p->code ?? ''))));
+
+                        if ($rolePerms->intersect($codes)->isNotEmpty()) {
+                            $recipientIds->push($emp->id);
+                        }
                     }
+                });
 
-                    $rolePerms = collect($emp->jobLevel?->roles ?? [])
-                        ->flatMap(fn ($r) => $r->permissions ?? collect())
-                        ->map(fn ($p) => strtolower(trim((string) ($p->code ?? ''))));
-
-                    if ($rolePerms->intersect($codes)->isNotEmpty()) {
-                        $recipientIds->push($emp->id);
-                    }
-                }
-            });
-
-        // 2. Fallback langsung via employees.role_id -> role_permission -> permissions
-        if (
-            Schema::hasColumn('employees', 'role_id')
-            && Schema::hasTable('role_permission')
-            && Schema::hasTable('permissions')
-            && ! empty($codes)
-        ) {
-            $q = DB::table('employees as e')
-                ->join('role_permission as rp', 'rp.role_id', '=', 'e.role_id')
-                ->join('permissions as p', 'p.id', '=', 'rp.permission_id')
-                ->whereNotNull('e.role_id')
-                ->whereIn(DB::raw('LOWER(p.code)'), $codes);
-
-            if (Schema::hasColumn('employees', 'is_active')) {
-                $q->where('e.is_active', true);
-            }
-
-            $recipientIds = $recipientIds->merge($q->pluck('e.id'));
+            $finalIds = $recipientIds
+                ->map(fn ($id) => (int) $id)
+                ->filter(fn ($id) => $id > 0)
+                ->unique()
+                ->values();
         }
-
-        // 3. Fallback via pivot employee_role / role_employee jika ada
-        foreach (['employee_role', 'role_employee'] as $pivot) {
-            if (
-                Schema::hasTable($pivot)
-                && Schema::hasTable('role_permission')
-                && Schema::hasTable('permissions')
-                && ! empty($codes)
-            ) {
-                $q = DB::table('employees as e')
-                    ->join("{$pivot} as er", 'er.employee_id', '=', 'e.id')
-                    ->join('role_permission as rp', 'rp.role_id', '=', 'er.role_id')
-                    ->join('permissions as p', 'p.id', '=', 'rp.permission_id')
-                    ->whereIn(DB::raw('LOWER(p.code)'), $codes);
-
-                if (Schema::hasColumn('employees', 'is_active')) {
-                    $q->where('e.is_active', true);
-                }
-
-                $recipientIds = $recipientIds->merge($q->pluck('e.id'));
-            }
-        }
-
-        $finalIds = $recipientIds
-            ->map(fn ($id) => (int) $id)
-            ->filter(fn ($id) => $id > 0)
-            ->unique()
-            ->values();
 
         foreach ($finalIds as $empId) {
             $this->notifyEmployee(
@@ -214,6 +194,214 @@ class UserAlertService
                 meta: $meta
             );
         }
+    }
+
+    /**
+     * @return array{recipient_ids: array<int, int>, notify_actor: bool}|null
+     */
+    private function resolveRoutingRecipients(string $module, string $eventType, array $meta): ?array
+    {
+        if (! Schema::hasTable('alert_routing_rules')) {
+            return null;
+        }
+
+        $workCenterId = isset($meta['work_center_id']) ? (int) $meta['work_center_id'] : 0;
+
+        $rules = DB::table('alert_routing_rules')
+            ->where('is_active', 1)
+            ->whereRaw('UPPER(module) = ?', [strtoupper(trim($module))])
+            ->whereRaw('UPPER(event_type) = ?', [strtoupper(trim($eventType))])
+            ->where(function ($q) use ($workCenterId) {
+                $q->whereNull('work_center_id');
+                if ($workCenterId > 0) {
+                    $q->orWhere('work_center_id', $workCenterId);
+                }
+            })
+            ->get();
+
+        if ($rules->isEmpty()) {
+            return null;
+        }
+
+        $recipientIds = collect();
+        $notifyActor = false;
+
+        foreach ($rules as $rule) {
+            if (! empty($rule->notify_actor)) {
+                $notifyActor = true;
+            }
+
+            $targetType = strtoupper(trim((string) ($rule->target_type ?? '')));
+
+            if ($targetType === 'EMPLOYEE' && ! empty($rule->employee_id)) {
+                $recipientIds->push((int) $rule->employee_id);
+                continue;
+            }
+
+            if ($targetType === 'ROLE' && ! empty($rule->role_id)) {
+                $recipientIds = $recipientIds->merge($this->employeeIdsByRoleId((int) $rule->role_id));
+                continue;
+            }
+
+            if ($targetType === 'PERMISSION' && ! empty($rule->permission_code)) {
+                $codes = $this->expandPermissionCodes([(string) $rule->permission_code]);
+                if (! empty($codes)) {
+                    $recipientIds = $recipientIds->merge($this->employeeIdsByPermissionCodes($codes));
+                }
+            }
+        }
+
+        return [
+            'recipient_ids' => $recipientIds
+                ->map(fn ($id) => (int) $id)
+                ->filter(fn ($id) => $id > 0)
+                ->unique()
+                ->values()
+                ->all(),
+            'notify_actor'  => $notifyActor,
+        ];
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    private function employeeIdsByRoleId(int $roleId): array
+    {
+        if ($roleId <= 0 || ! Schema::hasTable('employees')) {
+            return [];
+        }
+
+        $ids = collect();
+        $hasActive = Schema::hasColumn('employees', 'is_active');
+
+        foreach (['job_level_roles', 'role_job_levels'] as $pivot) {
+            if (Schema::hasTable($pivot) && Schema::hasColumn('employees', 'job_level_id')) {
+                $q = DB::table('employees as e')
+                    ->join("{$pivot} as jlr", 'jlr.job_level_id', '=', 'e.job_level_id')
+                    ->where('jlr.role_id', $roleId);
+                if ($hasActive) {
+                    $q->where('e.is_active', true);
+                }
+                $ids = $ids->merge($q->pluck('e.id'));
+            }
+        }
+
+        if (Schema::hasColumn('employees', 'role_id')) {
+            $q = DB::table('employees')->where('role_id', $roleId);
+            if ($hasActive) {
+                $q->where('is_active', true);
+            }
+            $ids = $ids->merge($q->pluck('id'));
+        }
+
+        foreach (['employee_role', 'role_employee'] as $pivot) {
+            if (Schema::hasTable($pivot)) {
+                $q = DB::table('employees as e')
+                    ->join("{$pivot} as er", 'er.employee_id', '=', 'e.id')
+                    ->where('er.role_id', $roleId);
+                if ($hasActive) {
+                    $q->where('e.is_active', true);
+                }
+                $ids = $ids->merge($q->pluck('e.id'));
+            }
+        }
+
+        return $ids->map(fn ($id) => (int) $id)->filter(fn ($id) => $id > 0)->unique()->values()->all();
+    }
+
+    /**
+     * @param array<int, string> $codes
+     * @return array<int, int>
+     */
+    private function employeeIdsByPermissionCodes(array $codes): array
+    {
+        if (empty($codes) || ! Schema::hasTable('employees') || ! Schema::hasTable('permissions')) {
+            return [];
+        }
+
+        $permPivot = Schema::hasTable('role_permission')
+            ? 'role_permission'
+            : (Schema::hasTable('role_permissions') ? 'role_permissions' : null);
+
+        if (! $permPivot) {
+            return [];
+        }
+
+        $ids = collect();
+        $hasActive = Schema::hasColumn('employees', 'is_active');
+
+        foreach (['job_level_roles', 'role_job_levels'] as $pivot) {
+            if (Schema::hasTable($pivot) && Schema::hasColumn('employees', 'job_level_id')) {
+                $q = DB::table('employees as e')
+                    ->join("{$pivot} as jlr", 'jlr.job_level_id', '=', 'e.job_level_id')
+                    ->join("{$permPivot} as rp", 'rp.role_id', '=', 'jlr.role_id')
+                    ->join('permissions as p', 'p.id', '=', 'rp.permission_id')
+                    ->whereIn(DB::raw('LOWER(p.code)'), $codes);
+                if ($hasActive) {
+                    $q->where('e.is_active', true);
+                }
+                $ids = $ids->merge($q->pluck('e.id'));
+            }
+        }
+
+        if (Schema::hasColumn('employees', 'role_id')) {
+            $q = DB::table('employees as e')
+                ->join("{$permPivot} as rp", 'rp.role_id', '=', 'e.role_id')
+                ->join('permissions as p', 'p.id', '=', 'rp.permission_id')
+                ->whereNotNull('e.role_id')
+                ->whereIn(DB::raw('LOWER(p.code)'), $codes);
+            if ($hasActive) {
+                $q->where('e.is_active', true);
+            }
+            $ids = $ids->merge($q->pluck('e.id'));
+        }
+
+        foreach (['employee_role', 'role_employee'] as $pivot) {
+            if (Schema::hasTable($pivot)) {
+                $q = DB::table('employees as e')
+                    ->join("{$pivot} as er", 'er.employee_id', '=', 'e.id')
+                    ->join("{$permPivot} as rp", 'rp.role_id', '=', 'er.role_id')
+                    ->join('permissions as p', 'p.id', '=', 'rp.permission_id')
+                    ->whereIn(DB::raw('LOWER(p.code)'), $codes);
+                if ($hasActive) {
+                    $q->where('e.is_active', true);
+                }
+                $ids = $ids->merge($q->pluck('e.id'));
+            }
+        }
+
+        return $ids->map(fn ($id) => (int) $id)->filter(fn ($id) => $id > 0)->unique()->values()->all();
+    }
+
+    private function resolveActorEmployeeId(array $meta): int
+    {
+        foreach (['actor_employee_id', 'employee_id'] as $key) {
+            if (! empty($meta[$key]) && (int) $meta[$key] > 0) {
+                return (int) $meta[$key];
+            }
+        }
+
+        $user = auth()->user();
+        if (! $user) {
+            return 0;
+        }
+
+        if ($user instanceof Employee) {
+            return (int) $user->id;
+        }
+
+        if (isset($user->employee) && $user->employee instanceof Employee) {
+            return (int) $user->employee->id;
+        }
+
+        if (Schema::hasTable('employees') && Schema::hasColumn('employees', 'user_id')) {
+            $empId = DB::table('employees')->where('user_id', $user->id)->value('id');
+            if ($empId) {
+                return (int) $empId;
+            }
+        }
+
+        return isset($user->employee_id) ? (int) $user->employee_id : 0;
     }
 
     private function expandPermissionCodes(array $codes): array

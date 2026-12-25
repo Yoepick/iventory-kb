@@ -12,6 +12,40 @@ use Illuminate\View\View;
 
 class AlertCenterController extends Controller
 {
+    private ?string $cachedRecipientCol = null;
+    private bool $schemaResolved = false;
+    private ?bool $hasReadAtCol = null;
+    private ?bool $hasIsReadCol = null;
+    private ?bool $hasUpdatedAtCol = null;
+
+    private function resolveAlertSchema(): void
+    {
+        if ($this->schemaResolved) {
+            return;
+        }
+
+        $this->schemaResolved = true;
+
+        if (! Schema::hasTable('user_alerts')) {
+            $this->cachedRecipientCol = null;
+            $this->hasReadAtCol = false;
+            $this->hasIsReadCol = false;
+            $this->hasUpdatedAtCol = false;
+            return;
+        }
+
+        foreach (['recipient_employee_id', 'employee_id', 'user_id'] as $col) {
+            if (Schema::hasColumn('user_alerts', $col)) {
+                $this->cachedRecipientCol = $col;
+                break;
+            }
+        }
+
+        $this->hasReadAtCol = Schema::hasColumn('user_alerts', 'read_at');
+        $this->hasIsReadCol = Schema::hasColumn('user_alerts', 'is_read');
+        $this->hasUpdatedAtCol = Schema::hasColumn('user_alerts', 'updated_at');
+    }
+
     private function currentEmployeeId(): ?int
     {
         $user = auth()->user();
@@ -29,16 +63,70 @@ class AlertCenterController extends Controller
         }
 
         if (Schema::hasTable('employees')) {
-            $emp = DB::table('employees')
-                ->when(Schema::hasColumn('employees', 'user_id'), fn ($q) => $q->orWhere('user_id', $user->id))
-                ->when(Schema::hasColumn('employees', 'email') && ! empty($user->email), fn ($q) => $q->orWhere('email', $user->email))
-                ->first();
-            if ($emp) {
-                return (int) $emp->id;
+            $hasUserId = Schema::hasColumn('employees', 'user_id');
+            $hasEmail = Schema::hasColumn('employees', 'email') && ! empty($user->email);
+
+            if ($hasUserId || $hasEmail) {
+                $emp = DB::table('employees')
+                    ->where(function ($q) use ($user, $hasUserId, $hasEmail) {
+                        if ($hasUserId) {
+                            $q->where('user_id', $user->id);
+                        }
+                        if ($hasEmail) {
+                            $method = $hasUserId ? 'orWhere' : 'where';
+                            $q->{$method}('email', $user->email);
+                        }
+                    })
+                    ->first();
+
+                if ($emp) {
+                    return (int) $emp->id;
+                }
             }
         }
 
-        return (int) $user->id;
+        $this->resolveAlertSchema();
+        if ($this->cachedRecipientCol === 'user_id') {
+            return (int) $user->id;
+        }
+
+        return null;
+    }
+
+    private function baseQuery(int $employeeId)
+    {
+        $this->resolveAlertSchema();
+        $col = $this->cachedRecipientCol ?? 'recipient_employee_id';
+
+        return DB::table('user_alerts')->where($col, $employeeId);
+    }
+
+    private function applyUnreadScope($query)
+    {
+        $this->resolveAlertSchema();
+
+        if ($this->hasReadAtCol) {
+            return $query->whereNull('read_at');
+        }
+        if ($this->hasIsReadCol) {
+            return $query->where('is_read', 0);
+        }
+
+        return $query;
+    }
+
+    private function applyReadScope($query)
+    {
+        $this->resolveAlertSchema();
+
+        if ($this->hasReadAtCol) {
+            return $query->whereNotNull('read_at');
+        }
+        if ($this->hasIsReadCol) {
+            return $query->where('is_read', 1);
+        }
+
+        return $query->whereRaw('1 = 0');
     }
 
     public function index(Request $request): View
@@ -46,20 +134,37 @@ class AlertCenterController extends Controller
         $employeeId = $this->currentEmployeeId();
         abort_unless($employeeId !== null, 403, 'Sesi karyawan tidak ditemukan.');
 
+        $this->resolveAlertSchema();
+
         $state = strtolower((string) $request->input('state', 'all')); // all | unread | read
         $module = strtoupper(trim((string) $request->input('module', '')));
         $severity = strtolower(trim((string) $request->input('severity', '')));
         $search = trim((string) $request->input('q', ''));
 
-        $baseQuery = DB::table('user_alerts')
-            ->where('recipient_employee_id', $employeeId);
+        if (! Schema::hasTable('user_alerts')) {
+            $empty = new \Illuminate\Pagination\LengthAwarePaginator([], 0, 20);
+            $counts = ['all' => 0, 'unread' => 0, 'read' => 0, 'warning' => 0, 'danger' => 0];
+            $modules = collect();
+
+            return view('pages.alerts.index', [
+                'alerts'   => $empty,
+                'counts'   => $counts,
+                'modules'  => $modules,
+                'state'    => $state,
+                'module'   => $module,
+                'severity' => $severity,
+                'search'   => $search,
+            ]);
+        }
+
+        $baseQuery = $this->baseQuery($employeeId);
 
         $counts = [
             'all'     => (clone $baseQuery)->count(),
-            'unread'  => (clone $baseQuery)->whereNull('read_at')->count(),
-            'read'    => (clone $baseQuery)->whereNotNull('read_at')->count(),
-            'warning' => (clone $baseQuery)->whereNull('read_at')->where('severity', 'warning')->count(),
-            'danger'  => (clone $baseQuery)->whereNull('read_at')->where('severity', 'danger')->count(),
+            'unread'  => $this->applyUnreadScope(clone $baseQuery)->count(),
+            'read'    => $this->applyReadScope(clone $baseQuery)->count(),
+            'warning' => $this->applyUnreadScope(clone $baseQuery)->whereRaw("LOWER(COALESCE(severity, '')) = 'warning'")->count(),
+            'danger'  => $this->applyUnreadScope(clone $baseQuery)->whereRaw("LOWER(COALESCE(severity, '')) IN ('danger', 'error')")->count(),
         ];
 
         $modules = (clone $baseQuery)
@@ -72,9 +177,9 @@ class AlertCenterController extends Controller
             ->unique()
             ->values();
 
-        $alerts = (clone $baseQuery)
-            ->when($state === 'unread', fn ($q) => $q->whereNull('read_at'))
-            ->when($state === 'read', fn ($q) => $q->whereNotNull('read_at'))
+        $query = (clone $baseQuery)
+            ->when($state === 'unread', fn ($q) => $this->applyUnreadScope($q))
+            ->when($state === 'read', fn ($q) => $this->applyReadScope($q))
             ->when($module !== '' && $module !== 'ALL', fn ($q) => $q->whereRaw('UPPER(module) = ?', [$module]))
             ->when($severity !== '' && $severity !== 'all', fn ($q) => $q->whereRaw('LOWER(severity) = ?', [$severity]))
             ->when($search !== '', function ($q) use ($search) {
@@ -83,8 +188,15 @@ class AlertCenterController extends Controller
                         ->orWhere('message', 'like', "%{$search}%")
                         ->orWhere('event_type', 'like', "%{$search}%");
                 });
-            })
-            ->orderByRaw('CASE WHEN read_at IS NULL THEN 0 ELSE 1 END')
+            });
+
+        if ($this->hasReadAtCol) {
+            $query->orderByRaw('CASE WHEN read_at IS NULL THEN 0 ELSE 1 END');
+        } elseif ($this->hasIsReadCol) {
+            $query->orderBy('is_read');
+        }
+
+        $alerts = $query
             ->orderByDesc('id')
             ->paginate(20)
             ->withQueryString();
@@ -105,27 +217,37 @@ class AlertCenterController extends Controller
         $employeeId = $this->currentEmployeeId();
         abort_unless($employeeId !== null, 403);
 
-        $alert = DB::table('user_alerts')
-            ->where('id', $id)
-            ->where('recipient_employee_id', $employeeId)
-            ->first();
-
-        abort_unless($alert !== null, 404);
-
-        if ($alert->read_at === null) {
-            DB::table('user_alerts')
-                ->where('id', $id)
-                ->where('recipient_employee_id', $employeeId)
-                ->update([
-                    'read_at'    => now(),
-                    'updated_at' => now(),
-                ]);
+        if (! Schema::hasTable('user_alerts')) {
+            abort(404);
         }
 
-        $unreadCount = DB::table('user_alerts')
-            ->where('recipient_employee_id', $employeeId)
-            ->whereNull('read_at')
-            ->count();
+        $this->resolveAlertSchema();
+
+        $alert = $this->baseQuery($employeeId)->where('id', $id)->first();
+        abort_unless($alert !== null, 404);
+
+        $isAlreadyRead = $this->hasReadAtCol
+            ? ($alert->read_at !== null)
+            : ($this->hasIsReadCol ? ((int) ($alert->is_read ?? 0) === 1) : false);
+
+        if (! $isAlreadyRead) {
+            $update = [];
+            if ($this->hasReadAtCol) {
+                $update['read_at'] = now();
+            }
+            if ($this->hasIsReadCol) {
+                $update['is_read'] = 1;
+            }
+            if ($this->hasUpdatedAtCol) {
+                $update['updated_at'] = now();
+            }
+
+            if (! empty($update)) {
+                $this->baseQuery($employeeId)->where('id', $id)->update($update);
+            }
+        }
+
+        $unreadCount = $this->applyUnreadScope($this->baseQuery($employeeId))->count();
 
         if ($request->expectsJson() || $request->ajax()) {
             return response()->json([
@@ -152,13 +274,24 @@ class AlertCenterController extends Controller
         $employeeId = $this->currentEmployeeId();
         abort_unless($employeeId !== null, 403);
 
-        DB::table('user_alerts')
-            ->where('recipient_employee_id', $employeeId)
-            ->whereNull('read_at')
-            ->update([
-                'read_at'    => now(),
-                'updated_at' => now(),
-            ]);
+        if (Schema::hasTable('user_alerts')) {
+            $this->resolveAlertSchema();
+
+            $update = [];
+            if ($this->hasReadAtCol) {
+                $update['read_at'] = now();
+            }
+            if ($this->hasIsReadCol) {
+                $update['is_read'] = 1;
+            }
+            if ($this->hasUpdatedAtCol) {
+                $update['updated_at'] = now();
+            }
+
+            if (! empty($update)) {
+                $this->applyUnreadScope($this->baseQuery($employeeId))->update($update);
+            }
+        }
 
         if ($request->expectsJson() || $request->ajax()) {
             return response()->json([

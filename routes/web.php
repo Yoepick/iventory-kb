@@ -6,6 +6,7 @@ use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\Inventory\DashboardController;
 use App\Http\Controllers\Marketing\SalesOrderController;
 use App\Http\Controllers\Marketing\SalesOrderRevisionController;
+use App\Http\Controllers\Master\AlertRoutingController;
 use App\Http\Controllers\Master\BomController;
 use App\Http\Controllers\Master\CurrencyController;
 use App\Http\Controllers\Master\CustomerController;
@@ -23,7 +24,9 @@ use App\Http\Controllers\Ppic\StockCheckController;
 use App\Http\Controllers\Ppic\WorkOrderController;
 use App\Http\Controllers\Production\LineWipController;
 use App\Http\Controllers\Qc\QcInspectionController;
+use App\Http\Controllers\Warehouse\FgPutawayController;
 use App\Http\Controllers\Warehouse\MaterialIssueController;
+use App\Http\Controllers\Warehouse\PackingController;
 use App\Http\Controllers\Warehouse\WarehouseStockController;
 use Illuminate\Support\Facades\Route;
 
@@ -168,6 +171,13 @@ Route::middleware(['auth', 'no.back.cache'])->group(function () {
             Route::post('/requests/{requestId}/reject', [MaterialIssueController::class, 'reject'])->name('reject');
             Route::get('/{workOrderId}/pdf', [MaterialIssueController::class, 'printPdf'])->name('pdf');
         });
+
+        Route::prefix('fg-putaway')->name('fg-putaway.')->group(function () {
+            Route::get('/', [FgPutawayController::class, 'index'])->name('index');
+            Route::get('/feed', [FgPutawayController::class, 'feed'])->name('feed');
+            Route::post('/{inspection}', [FgPutawayController::class, 'store'])->name('store');
+            Route::get('/{putaway}/pdf', [FgPutawayController::class, 'pdf'])->name('pdf');
+        });
     });
 
     Route::prefix('ppic')->name('ppic.')->group(function () {
@@ -197,5 +207,39 @@ Route::middleware(['auth', 'no.back.cache'])->group(function () {
         Route::get('/inspections', [QcInspectionController::class, 'index'])->name('inspections.index');
         Route::get('/inspections/feed', [QcInspectionController::class, 'feed'])->name('inspections.feed');
         Route::post('/inspections/{inspection}/inspect', [QcInspectionController::class, 'inspect'])->name('inspections.inspect');
+        Route::get('/inspections/{inspection}/pdf', [QcInspectionController::class, 'pdf'])->name('inspections.pdf');
+    });
+
+    Route::middleware(['auth'])->prefix('master/alert-routing')->name('master.alert-routing.')->group(function () {
+        Route::get('/', [AlertRoutingController::class, 'index'])->name('index');
+        Route::post('/', [AlertRoutingController::class, 'store'])->name('store');
+        Route::put('/{alertRouting}', [AlertRoutingController::class, 'update'])->name('update');
+        Route::patch('/{alertRouting}/toggle', [AlertRoutingController::class, 'toggle'])->name('toggle');
+        Route::delete('/{alertRouting}', [AlertRoutingController::class, 'destroy'])->name('destroy');
+    });
+
+    Route::prefix('warehouse/packing')->name('warehouse.packing.')->group(function () {
+        Route::get('/', [PackingController::class, 'index'])->name('index');
+        Route::get('/feed', [PackingController::class, 'feed'])->name('feed');
+        Route::post('/from-putaway/{putaway}', [PackingController::class, 'store'])->name('store');
+        Route::post('/{packing}/seal', [PackingController::class, 'seal'])->name('seal');
+        Route::get('/{packing}/pdf', [PackingController::class, 'pdf'])->name('pdf');
+    });
+
+    Route::prefix('warehouse/delivery')->name('warehouse.delivery.')->group(function () {
+        Route::get('/', [\App\Http\Controllers\Warehouse\DeliveryController::class, 'index'])->name('index');
+        Route::get('/feed', [\App\Http\Controllers\Warehouse\DeliveryController::class, 'feed'])->name('feed');
+        Route::post('/from-packing/{packing}', [\App\Http\Controllers\Warehouse\DeliveryController::class, 'store'])->name('store');
+        Route::post('/{delivery}/ship', [\App\Http\Controllers\Warehouse\DeliveryController::class, 'ship'])->name('ship');
+        Route::get('/{delivery}/pdf', [\App\Http\Controllers\Warehouse\DeliveryController::class, 'pdf'])->name('pdf');
+    });
+
+    Route::prefix('customs/outbound')->name('customs.outbound.')->group(function () {
+        Route::get('/', [\App\Http\Controllers\Customs\BcOutboundController::class, 'index'])->name('index');
+        Route::get('/feed', [\App\Http\Controllers\Customs\BcOutboundController::class, 'feed'])->name('feed');
+        Route::post('/', [\App\Http\Controllers\Customs\BcOutboundController::class, 'store'])->name('store');
+        Route::post('/{bcOutbound}/approve', [\App\Http\Controllers\Customs\BcOutboundController::class, 'approve'])->name('approve');
+        Route::post('/{bcOutbound}/release', [\App\Http\Controllers\Customs\BcOutboundController::class, 'release'])->name('release');
+        Route::get('/{bcOutbound}/pdf', [\App\Http\Controllers\Customs\BcOutboundController::class, 'pdf'])->name('pdf');
     });
 });

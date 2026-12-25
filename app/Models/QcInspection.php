@@ -13,11 +13,14 @@ class QcInspection extends Model
         'work_order_id',
         'sales_order_id',
         'work_center_id',
+        'qc_parameter_id',
         'qty_from_wip',
         'qty_inspected',
         'qty_pass',
         'qty_reject',
         'qty_hold',
+        'qty_putaway',
+        'putaway_at',
         'status',
         'defect_reason',
         'notes',
@@ -26,7 +29,14 @@ class QcInspection extends Model
     ];
 
     protected $casts = [
-        'inspected_at' => 'datetime',
+        'qty_from_wip'  => 'integer',
+        'qty_inspected' => 'integer',
+        'qty_pass'      => 'integer',
+        'qty_reject'    => 'integer',
+        'qty_hold'      => 'integer',
+        'qty_putaway'   => 'decimal:4',
+        'inspected_at'  => 'datetime',
+        'putaway_at'    => 'datetime',
     ];
 
     public function workOrder(): BelongsTo
@@ -46,17 +56,25 @@ class QcInspection extends Model
 
     public function inspector(): BelongsTo
     {
+        return $this->belongsTo(Employee::class, 'inspected_by');
+    }
+
+    public function inspectorUser(): BelongsTo
+    {
         return $this->belongsTo(User::class, 'inspected_by');
+    }
+
+    public function parameter(): BelongsTo
+    {
+        return $this->belongsTo(QcParameter::class, 'qc_parameter_id');
     }
 
     public function getEligibleForFgAttribute(): int
     {
-        return in_array($this->status, ['PASSED', 'PARTIAL'], true)
-            ? (int) $this->qty_pass
-            : 0;
-    }
-    public function parameter(): BelongsTo
-    {
-        return $this->belongsTo(QcParameter::class, 'qc_parameter_id');
+        if (! in_array($this->status, ['PASSED', 'PARTIAL'], true)) {
+            return 0;
+        }
+
+        return max(0, (int) $this->qty_pass - (int) ($this->qty_putaway ?? 0));
     }
 }

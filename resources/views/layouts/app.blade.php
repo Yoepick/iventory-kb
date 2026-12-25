@@ -29,6 +29,18 @@
         $qcFeedUrl = \Illuminate\Support\Facades\Route::has('qc.inspections.feed')
             ? route('qc.inspections.feed', [], false)
             : '';
+        $fgPutawayFeedUrl = \Illuminate\Support\Facades\Route::has('warehouse.fg-putaway.feed')
+            ? route('warehouse.fg-putaway.feed', [], false)
+            : '';
+        $packingFeedUrl = \Illuminate\Support\Facades\Route::has('warehouse.packing.feed')
+            ? route('warehouse.packing.feed', [], false)
+            : '';
+        $deliveryFeedUrl = \Illuminate\Support\Facades\Route::has('warehouse.delivery.feed')
+            ? route('warehouse.delivery.feed', [], false)
+            : '';
+        $bcOutboundFeedUrl = \Illuminate\Support\Facades\Route::has('customs.outbound.feed')
+            ? route('customs.outbound.feed', [], false)
+            : '';
         $logoutUrl = \Illuminate\Support\Facades\Route::has('logout')
             ? route('logout')
             : '#';
@@ -84,11 +96,19 @@
         markAllReadUrl: @js($markAllReadUrl),
         lineWipFeedUrl: @js($lineWipFeedUrl),
         qcFeedUrl: @js($qcFeedUrl),
+        fgPutawayFeedUrl: @js($fgPutawayFeedUrl),
+        packingFeedUrl: @js($packingFeedUrl),
+        deliveryFeedUrl: @js($deliveryFeedUrl),
+        bcOutboundFeedUrl: @js($bcOutboundFeedUrl),
         initialUnread: {{ (int) ($unreadNotificationsCount ?? 0) }},
         initialItems: @js($headerNotifications ?? []),
         initialApprovalCount: {{ (int) ($pendingApprovalCount ?? (($pendingSoCount ?? 0) + ($pendingPrCount ?? 0))) }},
         initialActiveWoCount: {{ (int) ($activeWoCount ?? 0) }},
         initialPendingQcCount: {{ (int) ($pendingQcCount ?? 0) }},
+        initialFgPutawayCount: {{ (int) ($pendingFgPutawayCount ?? 0) }},
+        initialPackingCount: {{ (int) ($pendingPackingCount ?? 0) }},
+        initialDeliveryCount: {{ (int) ($pendingDeliveryCount ?? 0) }},
+        initialBcOutboundCount: {{ (int) ($pendingBcOutboundCount ?? 0) }},
         flashToast: @js(session('toast')),
         pollIntervalMs: 5000,
     })"
@@ -117,37 +137,45 @@
         }
 
         $hasAuthUser = auth()->check();
+        $isSuperAdminUser = (bool) ($authEmployee && method_exists($authEmployee, 'hasRole') && $authEmployee->hasRole('SUPER_ADMIN'));
+
         $moduleAliases = [
-            'customer'         => 'customers',
-            'customers'        => 'customer',
-            'supplier'         => 'suppliers',
-            'suppliers'        => 'supplier',
-            'sales_order'      => 'sales_orders',
-            'sales_orders'     => 'sales_order',
-            'currency'         => 'currencies',
-            'currencies'       => 'currency',
-            'department'       => 'departments',
-            'departments'      => 'department',
-            'employee'         => 'employees',
-            'employees'        => 'employee',
-            'role'             => 'roles',
-            'roles'            => 'role',
-            'item'             => 'items',
-            'items'            => 'item',
-            'unit'             => 'units',
-            'units'            => 'unit',
-            'bom'              => 'boms',
-            'boms'             => 'bom',
-            'work_center'      => 'work_centers',
-            'work_centers'     => 'work_center',
-            'qc_parameter'     => 'qc_parameters',
-            'qc_parameters'    => 'qc_parameter',
-            'qc'               => 'qc',
-            'warehouse'        => 'warehouses',
-            'warehouses'       => 'warehouse',
-            'warehouse_stock'  => 'warehouse_stocks',
-            'warehouse_stocks' => 'warehouse_stock',
-            'production_wip'   => 'production_wip',
+            'customer'            => 'customers',
+            'customers'           => 'customer',
+            'supplier'            => 'suppliers',
+            'suppliers'           => 'supplier',
+            'sales_order'         => 'sales_orders',
+            'sales_orders'        => 'sales_order',
+            'currency'            => 'currencies',
+            'currencies'          => 'currency',
+            'department'          => 'departments',
+            'departments'         => 'department',
+            'employee'            => 'employees',
+            'employees'           => 'employee',
+            'role'                => 'roles',
+            'roles'               => 'role',
+            'item'                => 'items',
+            'items'               => 'item',
+            'unit'                => 'units',
+            'units'               => 'unit',
+            'bom'                 => 'boms',
+            'boms'                => 'bom',
+            'work_center'         => 'work_centers',
+            'work_centers'        => 'work_center',
+            'qc_parameter'        => 'qc_parameters',
+            'qc_parameters'       => 'qc_parameter',
+            'qc'                  => 'qc',
+            'warehouse'           => 'warehouses',
+            'warehouses'          => 'warehouse',
+            'warehouse_stock'     => 'warehouse_stocks',
+            'warehouse_stocks'    => 'warehouse_stock',
+            'fg_putaway'          => 'fg_putaway',
+            'packing'             => 'packing',
+            'delivery'            => 'delivery',
+            'bc_outbound'         => 'bc_outbound_documents',
+            'bc_outbound_documents' => 'bc_outbound',
+            'production_wip'      => 'production_wip',
+            'alert_routing'       => 'alert_routing',
         ];
 
         $rolePermCodes = collect($authEmployee?->jobLevel?->roles ?? [])
@@ -156,14 +184,14 @@
             ->filter();
 
         $permCache = [];
-        $canPerm = function (string $code) use ($authEmployee, $moduleAliases, $rolePermCodes, &$permCache): bool {
+        $canPerm = function (string $code) use ($authEmployee, $isSuperAdminUser, $moduleAliases, $rolePermCodes, &$permCache): bool {
             if (array_key_exists($code, $permCache)) {
                 return $permCache[$code];
             }
             if (! $authEmployee) {
                 return $permCache[$code] = false;
             }
-            if (method_exists($authEmployee, 'hasRole') && $authEmployee->hasRole('SUPER_ADMIN')) {
+            if ($isSuperAdminUser) {
                 return $permCache[$code] = true;
             }
 
@@ -222,20 +250,43 @@
             || $canPerm('warehouse.material_issue.view')
             || $canPerm('warehouse.material_issue.issue')
             || $canPerm('warehouse.material_issue.approve');
+        $canMenuFgPutaway      = $canPerm('menu.fg_putaway.view')
+            || $canPerm('fg_putaway.view')
+            || $canPerm('fg_putaway.post')
+            || $canMenuWarehouseStock
+            || $canMenuPpic;
+        $canMenuPacking        = $canPerm('menu.packing.view')
+            || $canPerm('packing.view')
+            || $canPerm('packing.create')
+            || $canPerm('packing.seal')
+            || $canMenuPpic
+            || $canMenuSo;
+        $canMenuDelivery       = $canPerm('menu.delivery.view')
+            || $canPerm('delivery.view')
+            || $canPerm('delivery.create')
+            || $canPerm('delivery.ship')
+            || $canMenuPpic
+            || $canMenuSo;
+        $canMenuBcOutbound     = $canPerm('menu.bc_outbound.view')
+            || $canPerm('bc_outbound.view')
+            || $canPerm('bc_outbound.create')
+            || $canPerm('bc_outbound.approve')
+            || $canPerm('bc_outbound.release');
         $canApproveMaterialIssue = $canPerm('warehouse.material_issue.approve');
 
-        $canMenuDept       = $canPerm('menu.departments.view') || $canPerm('departments.view');
-        $canMenuEmp        = $canPerm('menu.employees.view') || $canPerm('employees.view');
-        $canMenuRoles      = $canPerm('menu.roles.view') || $canPerm('roles.view');
-        $canMenuUnits      = $canPerm('menu.units.view') || $canPerm('units.view');
-        $canMenuCategories = $canPerm('menu.item_categories.view') || $canPerm('item_categories.view');
-        $canMenuItems      = $canPerm('menu.items.view') || $canPerm('items.view');
-        $canMenuBoms       = $canPerm('menu.boms.view') || $canPerm('boms.view');
-        $canMenuWorkCenter = $canPerm('menu.work_centers.view') || $canPerm('work_centers.view');
-        $canMenuCurrencies = $canPerm('menu.currencies.view') || $canPerm('currencies.view');
-        $canMenuQcParams   = $canPerm('menu.qc_parameters.view') || $canPerm('qc_parameters.view');
-        $canMenuSuppliers  = $canPerm('menu.suppliers.view') || $canPerm('suppliers.view');
-        $canMenuWarehouses = $canPerm('menu.warehouses.view') || $canPerm('warehouses.view');
+        $canMenuDept         = $canPerm('menu.departments.view') || $canPerm('departments.view');
+        $canMenuEmp          = $canPerm('menu.employees.view') || $canPerm('employees.view');
+        $canMenuRoles        = $canPerm('menu.roles.view') || $canPerm('roles.view');
+        $canMenuAlertRouting = $isSuperAdminUser || $canPerm('menu.alert_routing.view') || $canPerm('alert_routing.view');
+        $canMenuUnits        = $canPerm('menu.units.view') || $canPerm('units.view');
+        $canMenuCategories   = $canPerm('menu.item_categories.view') || $canPerm('item_categories.view');
+        $canMenuItems        = $canPerm('menu.items.view') || $canPerm('items.view');
+        $canMenuBoms         = $canPerm('menu.boms.view') || $canPerm('boms.view');
+        $canMenuWorkCenter   = $canPerm('menu.work_centers.view') || $canPerm('work_centers.view');
+        $canMenuCurrencies   = $canPerm('menu.currencies.view') || $canPerm('currencies.view');
+        $canMenuQcParams     = $canPerm('menu.qc_parameters.view') || $canPerm('qc_parameters.view');
+        $canMenuSuppliers    = $canPerm('menu.suppliers.view') || $canPerm('suppliers.view');
+        $canMenuWarehouses   = $canPerm('menu.warehouses.view') || $canPerm('warehouses.view');
 
         $canCustomerMenu = \App\Support\PermissionGate::allows('customer', 'view')
             || \App\Support\PermissionGate::allows('customers', 'view')
@@ -256,6 +307,7 @@
             || $canMenuDept
             || $canMenuEmp
             || $canMenuRoles
+            || $canMenuAlertRouting
             || $canShowItemBomGroup;
 
         $canApproveSoCreate = $canPerm('sales_order.create.approve');
@@ -276,6 +328,36 @@
         $pendingQcCount = $pendingQcCount ?? (
             ($canMenuQc && \Illuminate\Support\Facades\Schema::hasTable('qc_inspections'))
                 ? \App\Models\QcInspection::whereIn('status', ['PENDING', 'HOLD'])->count()
+                : 0
+        );
+
+        $pendingFgPutawayCount = $pendingFgPutawayCount ?? (
+            ($canMenuFgPutaway && \Illuminate\Support\Facades\Schema::hasTable('qc_inspections'))
+                ? \App\Models\QcInspection::whereIn('status', ['PASSED', 'PARTIAL'])
+                    ->whereRaw('(CAST(qty_pass AS SIGNED) - CAST(COALESCE(qty_putaway, 0) AS SIGNED)) > 0')
+                    ->count()
+                : 0
+        );
+
+        $pendingPackingCount = $pendingPackingCount ?? (
+            ($canMenuPacking && \Illuminate\Support\Facades\Schema::hasTable('fg_putaways') && \Illuminate\Support\Facades\Schema::hasColumn('fg_putaways', 'qty_packed'))
+                ? \App\Models\FgPutaway::where('status', 'POSTED')
+                    ->whereRaw('(CAST(qty_putaway AS DECIMAL(18,4)) - CAST(COALESCE(qty_packed, 0) AS DECIMAL(18,4))) > 0')
+                    ->count()
+                : 0
+        );
+
+        $pendingDeliveryCount = $pendingDeliveryCount ?? (
+            ($canMenuDelivery && \Illuminate\Support\Facades\Schema::hasTable('packing_lists'))
+                ? \App\Models\PackingList::where('status', 'SEALED')
+                    ->whereRaw('(CAST(total_qty AS DECIMAL(18,4)) - CAST(COALESCE(qty_shipped, 0) AS DECIMAL(18,4))) > 0')
+                    ->count()
+                : 0
+        );
+
+        $pendingBcOutboundCount = $pendingBcOutboundCount ?? (
+            ($canMenuBcOutbound && \Illuminate\Support\Facades\Schema::hasTable('bc_outbound_documents'))
+                ? \App\Models\BcOutboundDocument::whereIn('status', ['DRAFT', 'SUBMITTED', 'APPROVED'])->count()
                 : 0
         );
     @endphp
@@ -308,10 +390,7 @@
         <button type="button" @click="toast.show = false" class="text-slate-400 hover:text-white text-xs">✕</button>
     </div>
 
-    <div
-        class="h-full flex overflow-hidden transition-[filter] duration-200 ease-out"
-        :class="modalLocked && 'blur-[2px]'"
-    >
+    <div class="h-full flex overflow-hidden">
         {{-- Mobile Backdrop --}}
         <div
             x-cloak
@@ -325,7 +404,8 @@
         <aside
             :class="[
                 mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
-                sidebarCollapsed ? 'lg:w-20' : 'lg:w-72'
+                sidebarCollapsed ? 'lg:w-20' : 'lg:w-72',
+                modalLocked && 'blur-[2px]'
             ]"
             class="fixed inset-y-0 left-0 z-50 h-dvh lg:h-full min-h-0 w-72 bg-slate-950 text-slate-200 flex flex-col border-r border-slate-800/80 transition-all duration-300 ease-out lg:static lg:shrink-0"
         >
@@ -463,7 +543,7 @@
                 @endif
 
                 {{-- Group 3: Multi Gudang --}}
-                @if ($canMenuWarehouseStock || $canMenuMaterialIssue || $canMenuPpic || $canMenuPo)
+                @if ($canMenuWarehouseStock || $canMenuMaterialIssue || $canMenuFgPutaway || $canMenuPacking || $canMenuDelivery || $canMenuPpic || $canMenuPo)
                 <div x-data="{ open: {{ request()->is('warehouse*', 'warehouses*', 'transfers*', 'opname*') ? 'true' : 'false' }} }">
                     <button
                         type="button"
@@ -476,11 +556,12 @@
                             <span x-show="!sidebarCollapsed" class="font-medium truncate">Multi Gudang</span>
                         </span>
                         <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
-                            @if($pendingWarehouseIssueCount > 0)
-                                <span class="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-amber-500/20 text-amber-300">{{ $pendingWarehouseIssueCount }}</span>
-                            @elseif($activeTransferCount > 0)
-                                <span class="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-emerald-500/20 text-emerald-300">{{ $activeTransferCount }}</span>
-                            @endif
+                            <span
+                                x-cloak
+                                x-show="({{ (int) $pendingWarehouseIssueCount }} + fgPutawayCount + packingCount + deliveryCount) > 0"
+                                x-text="({{ (int) $pendingWarehouseIssueCount }} + fgPutawayCount + packingCount + deliveryCount) > 99 ? '99+' : ({{ (int) $pendingWarehouseIssueCount }} + fgPutawayCount + packingCount + deliveryCount)"
+                                class="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-amber-500/20 text-amber-300"
+                            ></span>
                             <svg class="w-4 h-4 transition-transform duration-200" :class="open && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
                             </svg>
@@ -512,6 +593,60 @@
                                 @endif
                             </a>
                         @endif
+                        @if ($canMenuFgPutaway && \Illuminate\Support\Facades\Route::has('warehouse.fg-putaway.index'))
+                            <a
+                                href="{{ route('warehouse.fg-putaway.index') }}"
+                                title="FG Putaway"
+                                class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('warehouse.fg-putaway.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="flex items-center gap-2 min-w-0">
+                                    <span class="text-indigo-400 text-xs">↗</span>
+                                    <span class="truncate">FG Putaway</span>
+                                </span>
+                                <span
+                                    x-cloak
+                                    x-show="fgPutawayCount > 0"
+                                    x-text="fgPutawayCount > 99 ? '99+' : fgPutawayCount"
+                                    class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-indigo-500/20 text-indigo-300 shrink-0"
+                                ></span>
+                            </a>
+                        @endif
+                        @if ($canMenuPacking && \Illuminate\Support\Facades\Route::has('warehouse.packing.index'))
+                            <a
+                                href="{{ route('warehouse.packing.index') }}"
+                                title="Packing Karton"
+                                class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('warehouse.packing.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="flex items-center gap-2 min-w-0">
+                                    <span class="text-sky-400 text-xs">❖</span>
+                                    <span class="truncate">Packing Karton</span>
+                                </span>
+                                <span
+                                    x-cloak
+                                    x-show="packingCount > 0"
+                                    x-text="packingCount > 99 ? '99+' : packingCount"
+                                    class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-sky-500/20 text-sky-300 shrink-0"
+                                ></span>
+                            </a>
+                        @endif
+                        @if ($canMenuDelivery && \Illuminate\Support\Facades\Route::has('warehouse.delivery.index'))
+                            <a
+                                href="{{ route('warehouse.delivery.index') }}"
+                                title="Delivery / Surat Jalan"
+                                class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('warehouse.delivery.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="flex items-center gap-2 min-w-0">
+                                    <span class="text-emerald-400 text-xs">⇄</span>
+                                    <span class="truncate">Delivery / Surat Jalan</span>
+                                </span>
+                                <span
+                                    x-cloak
+                                    x-show="deliveryCount > 0"
+                                    x-text="deliveryCount > 99 ? '99+' : deliveryCount"
+                                    class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-emerald-500/20 text-emerald-300 shrink-0"
+                                ></span>
+                            </a>
+                        @endif
                         <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Transfer Antar Gudang</span>
                         <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Stock Opname</span>
                     </div>
@@ -519,8 +654,8 @@
                 @endif
 
                 {{-- Group 4: Multi Produksi & FG --}}
-                @if ($canMenuWorkOrders || $canMenuLineWip || $canMenuQc)
-                <div x-data="{ open: {{ request()->is('ppic/work-orders*', 'production*', 'qc*', 'fg*', 'deliveries*') ? 'true' : 'false' }} }">
+                @if ($canMenuWorkOrders || $canMenuLineWip || $canMenuQc || $canMenuBcOutbound)
+                <div x-data="{ open: {{ request()->is('ppic/work-orders*', 'production*', 'qc*', 'fg*', 'deliveries*', 'customs*') ? 'true' : 'false' }} }">
                     <button
                         type="button"
                         @click="sidebarCollapsed ? toggleCollapse() : (open = !open)"
@@ -534,8 +669,8 @@
                         <span x-show="!sidebarCollapsed" class="flex items-center gap-2">
                             <span
                                 x-cloak
-                                x-show="(activeWoCount + pendingQcCount) > 0"
-                                x-text="(activeWoCount + pendingQcCount) > 99 ? '99+' : (activeWoCount + pendingQcCount)"
+                                x-show="(activeWoCount + pendingQcCount + bcOutboundCount) > 0"
+                                x-text="(activeWoCount + pendingQcCount + bcOutboundCount) > 99 ? '99+' : (activeWoCount + pendingQcCount + bcOutboundCount)"
                                 class="px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-fuchsia-500/20 text-fuchsia-300"
                             ></span>
                             <svg class="w-4 h-4 transition-transform duration-200" :class="open && 'rotate-90'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -595,8 +730,80 @@
                         @elseif ($canMenuQc)
                             <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">QC &amp; Reject/Scrap</span>
                         @endif
-                        @if ($canMenuPpic)
+                        @if ($canMenuFgPutaway && \Illuminate\Support\Facades\Route::has('warehouse.fg-putaway.index'))
+                            <a
+                                href="{{ route('warehouse.fg-putaway.index') }}"
+                                title="FG Putaway &amp; Picking"
+                                class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('warehouse.fg-putaway.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="flex items-center gap-2 min-w-0">
+                                    <span class="text-indigo-400 text-xs">↗</span>
+                                    <span class="truncate">FG Putaway &amp; Picking</span>
+                                </span>
+                                <span
+                                    x-cloak
+                                    x-show="fgPutawayCount > 0"
+                                    x-text="fgPutawayCount > 99 ? '99+' : fgPutawayCount"
+                                    class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-indigo-500/20 text-indigo-300 shrink-0"
+                                ></span>
+                            </a>
+                        @elseif ($canMenuPpic)
                             <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">FG Putaway &amp; Picking</span>
+                        @endif
+                        @if ($canMenuPacking && \Illuminate\Support\Facades\Route::has('warehouse.packing.index'))
+                            <a
+                                href="{{ route('warehouse.packing.index') }}"
+                                title="Packing Karton"
+                                class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('warehouse.packing.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="flex items-center gap-2 min-w-0">
+                                    <span class="text-sky-400 text-xs">❖</span>
+                                    <span class="truncate">Packing Karton</span>
+                                </span>
+                                <span
+                                    x-cloak
+                                    x-show="packingCount > 0"
+                                    x-text="packingCount > 99 ? '99+' : packingCount"
+                                    class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-sky-500/20 text-sky-300 shrink-0"
+                                ></span>
+                            </a>
+                        @endif
+                        @if ($canMenuBcOutbound && \Illuminate\Support\Facades\Route::has('customs.outbound.index'))
+                            <a
+                                href="{{ route('customs.outbound.index') }}"
+                                title="BC Keluar (Outbound)"
+                                class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('customs.outbound.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="flex items-center gap-2 min-w-0">
+                                    <span class="text-cyan-400 text-xs">◧</span>
+                                    <span class="truncate">BC Keluar (Outbound)</span>
+                                </span>
+                                <span
+                                    x-cloak
+                                    x-show="bcOutboundCount > 0"
+                                    x-text="bcOutboundCount > 99 ? '99+' : bcOutboundCount"
+                                    class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-cyan-500/20 text-cyan-300 shrink-0"
+                                ></span>
+                            </a>
+                        @endif
+                        @if ($canMenuDelivery && \Illuminate\Support\Facades\Route::has('warehouse.delivery.index'))
+                            <a
+                                href="{{ route('warehouse.delivery.index') }}"
+                                title="Delivery &amp; BC Keluar"
+                                class="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg transition {{ request()->routeIs('warehouse.delivery.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}"
+                            >
+                                <span class="flex items-center gap-2 min-w-0">
+                                    <span class="text-emerald-400 text-xs">⇄</span>
+                                    <span class="truncate">Delivery &amp; BC Keluar</span>
+                                </span>
+                                <span
+                                    x-cloak
+                                    x-show="deliveryCount > 0"
+                                    x-text="deliveryCount > 99 ? '99+' : deliveryCount"
+                                    class="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-emerald-500/20 text-emerald-300 shrink-0"
+                                ></span>
+                            </a>
+                        @elseif ($canMenuPpic)
                             <span class="block px-3 py-1.5 rounded-lg text-slate-500 cursor-not-allowed opacity-60">Delivery &amp; BC Keluar</span>
                         @endif
                     </div>
@@ -651,6 +858,11 @@
                                 <span class="leading-snug">Hak Akses Role</span>
                             </a>
                         @endif
+                        @if ($canMenuAlertRouting && \Illuminate\Support\Facades\Route::has('master.alert-routing.index'))
+                            <a href="{{ route('master.alert-routing.index') }}" class="flex items-start gap-2 px-2.5 py-1.5 rounded-lg transition {{ request()->routeIs('master.alert-routing.*') ? 'text-white bg-slate-800/80 font-medium' : 'text-slate-400 hover:text-white hover:bg-slate-800/50' }}">
+                                <span class="leading-snug">Pengaturan Notifikasi</span>
+                            </a>
+                        @endif
                         @if ($canShowItemBomGroup)
                         <div class="pt-1.5 mt-1.5 border-t border-slate-800/70 space-y-0.5">
                             <p class="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">Item, BOM &amp; Produksi</p>
@@ -699,7 +911,7 @@
                                 <span class="inline-block text-xs leading-none" :class="isPolling && 'animate-spin'">↻</span>
                                 <span x-text="isPolling ? 'Sync...' : 'Refresh'"></span>
                             </button>
-                            <button type="button" x-show="unreadCount > 0 && markAllReadUrl" :disabled="markingAllRead" @click="markAllRead()" class="text-indigo-400 hover:text-indigo-300 font-semibold transition disabled:opacity-50">
+                            <button type="button" x-cloak x-show="unreadCount > 0 && markAllReadUrl" :disabled="markingAllRead" @click="markAllRead()" class="text-indigo-400 hover:text-indigo-300 font-semibold transition disabled:opacity-50">
                                 <span x-text="markingAllRead ? 'Proses...' : 'Tandai semua'"></span>
                             </button>
                         </div>
@@ -775,7 +987,10 @@
         </aside>
 
         {{-- Main Column --}}
-        <div class="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        <div
+            class="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden transition-[filter] duration-200 ease-out"
+            :class="modalLocked && 'blur-[2px]'"
+        >
             {{-- Top Navbar --}}
             <header class="sticky top-0 z-30 h-16 shrink-0 bg-white/85 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 flex items-center justify-between gap-4">
                 <div class="flex items-center gap-3 min-w-0">
@@ -885,10 +1100,18 @@
                 markAllReadUrl: config.markAllReadUrl || '',
                 lineWipFeedUrl: config.lineWipFeedUrl || '',
                 qcFeedUrl: config.qcFeedUrl || '',
+                fgPutawayFeedUrl: config.fgPutawayFeedUrl || '',
+                packingFeedUrl: config.packingFeedUrl || '',
+                deliveryFeedUrl: config.deliveryFeedUrl || '',
+                bcOutboundFeedUrl: config.bcOutboundFeedUrl || '',
                 unreadCount: Number(config.initialUnread || 0),
                 approvalCount: Number(config.initialApprovalCount || 0),
                 activeWoCount: Number(config.initialActiveWoCount || 0),
                 pendingQcCount: Number(config.initialPendingQcCount || 0),
+                fgPutawayCount: Number(config.initialFgPutawayCount || 0),
+                packingCount: Number(config.initialPackingCount || 0),
+                deliveryCount: Number(config.initialDeliveryCount || 0),
+                bcOutboundCount: Number(config.initialBcOutboundCount || 0),
                 notifications: Array.isArray(config.initialItems) ? config.initialItems : [],
                 toast: { show: false, title: '', message: '', severity: 'info' },
                 pollIntervalMs: config.pollIntervalMs || 5000,
@@ -917,9 +1140,34 @@
                         return false;
                     }
                 },
+                refreshAllFeeds() {
+                    this.pollNotifications({ force: true });
+                    this.pollLineWipCount();
+                    this.pollQcCount();
+                    this.pollFgPutawayCount();
+                    this.pollPackingCount();
+                    this.pollDeliveryCount();
+                    this.pollBcOutboundCount();
+                },
                 init() {
+                    if ('BroadcastChannel' in window) {
+                        this._broadcastChannel = new BroadcastChannel('inv_alerts_channel');
+                        this._broadcastChannel.onmessage = (event) => {
+                            if (event.data?.type === 'refresh') {
+                                this.refreshAllFeeds();
+                                if (event.data?.toast?.title) {
+                                    this.notify(
+                                        event.data.toast.title,
+                                        event.data.toast.message || '',
+                                        event.data.toast.severity || 'info'
+                                    );
+                                }
+                            }
+                        };
+                    }
                     if (config.flashToast?.title) {
                         this.notify(config.flashToast.title, config.flashToast.message || '', config.flashToast.severity || 'success');
+                        this._broadcastChannel?.postMessage({ type: 'refresh', toast: config.flashToast });
                     }
                     this.$nextTick(() => this.updateNavScrollState());
                     window.addEventListener('resize', () => this.updateNavScrollState());
@@ -929,56 +1177,36 @@
                         document.body.classList.toggle('overflow-hidden', this.modalLocked);
                     });
                     window.addEventListener('inv-alerts-refresh', () => {
-                        this.pollNotifications({ force: true });
-                        this.pollLineWipCount();
-                        this.pollQcCount();
+                        this.refreshAllFeeds();
                         this._broadcastChannel?.postMessage({ type: 'refresh' });
                     });
-                    if ('BroadcastChannel' in window) {
-                        this._broadcastChannel = new BroadcastChannel('inv_alerts_channel');
-                        this._broadcastChannel.onmessage = (event) => {
-                            if (event.data?.type === 'refresh') {
-                                this.pollNotifications({ force: true });
-                                this.pollLineWipCount();
-                                this.pollQcCount();
-                            }
-                        };
-                    }
                     document.addEventListener('visibilitychange', () => {
                         if (document.hidden) this.stopPolling();
                         else {
-                            this.pollNotifications({ force: true });
-                            this.pollLineWipCount();
-                            this.pollQcCount();
+                            this.refreshAllFeeds();
                             this.startPolling();
                         }
                     });
                     window.addEventListener('online', () => {
-                        this.pollNotifications({ force: true });
-                        this.pollLineWipCount();
-                        this.pollQcCount();
+                        this.refreshAllFeeds();
                     });
                     window.addEventListener('beforeunload', () => { this.stopPolling(); this._broadcastChannel?.close(); });
-                    if (this.unreadUrl) {
-                        this.pollNotifications({ force: true });
-                    }
-                    if (this.lineWipFeedUrl) {
-                        this.pollLineWipCount();
-                    }
-                    if (this.qcFeedUrl) {
-                        this.pollQcCount();
-                    }
-                    if (this.unreadUrl || this.lineWipFeedUrl || this.qcFeedUrl) {
+                    this.refreshAllFeeds();
+                    if (this.unreadUrl || this.lineWipFeedUrl || this.qcFeedUrl || this.fgPutawayFeedUrl || this.packingFeedUrl || this.deliveryFeedUrl || this.bcOutboundFeedUrl) {
                         this.startPolling();
                     }
                 },
                 startPolling() {
                     this.stopPolling();
-                    if ((!this.unreadUrl && !this.lineWipFeedUrl && !this.qcFeedUrl) || document.hidden) return;
+                    if ((!this.unreadUrl && !this.lineWipFeedUrl && !this.qcFeedUrl && !this.fgPutawayFeedUrl && !this.packingFeedUrl && !this.deliveryFeedUrl && !this.bcOutboundFeedUrl) || document.hidden) return;
                     this.pollTimer = setInterval(() => {
                         if (this.unreadUrl) this.pollNotifications();
                         if (this.lineWipFeedUrl) this.pollLineWipCount();
                         if (this.qcFeedUrl) this.pollQcCount();
+                        if (this.fgPutawayFeedUrl) this.pollFgPutawayCount();
+                        if (this.packingFeedUrl) this.pollPackingCount();
+                        if (this.deliveryFeedUrl) this.pollDeliveryCount();
+                        if (this.bcOutboundFeedUrl) this.pollBcOutboundCount();
                     }, this.pollIntervalMs);
                 },
                 stopPolling() {
@@ -1039,6 +1267,74 @@
                         }
                     } catch (_) {}
                 },
+                async pollFgPutawayCount() {
+                    if (!this.fgPutawayFeedUrl || document.hidden) return;
+                    try {
+                        const sep = this.fgPutawayFeedUrl.includes('?') ? '&' : '?';
+                        const res = await fetch(`${this.fgPutawayFeedUrl}${sep}_t=${Date.now()}`, {
+                            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                            credentials: 'same-origin',
+                            cache: 'no-store',
+                        });
+                        if (!res.ok) return;
+                        const data = await res.json();
+                        const count = data.queue_count ?? data.pending_fg_putaway_count;
+                        if (typeof count === 'number') {
+                            this.fgPutawayCount = count;
+                        }
+                    } catch (_) {}
+                },
+                async pollPackingCount() {
+                    if (!this.packingFeedUrl || document.hidden) return;
+                    try {
+                        const sep = this.packingFeedUrl.includes('?') ? '&' : '?';
+                        const res = await fetch(`${this.packingFeedUrl}${sep}_t=${Date.now()}`, {
+                            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                            credentials: 'same-origin',
+                            cache: 'no-store',
+                        });
+                        if (!res.ok) return;
+                        const data = await res.json();
+                        const count = data.queue_count ?? data.pending_packing_count;
+                        if (typeof count === 'number') {
+                            this.packingCount = count;
+                        }
+                    } catch (_) {}
+                },
+                async pollDeliveryCount() {
+                    if (!this.deliveryFeedUrl || document.hidden) return;
+                    try {
+                        const sep = this.deliveryFeedUrl.includes('?') ? '&' : '?';
+                        const res = await fetch(`${this.deliveryFeedUrl}${sep}_t=${Date.now()}`, {
+                            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                            credentials: 'same-origin',
+                            cache: 'no-store',
+                        });
+                        if (!res.ok) return;
+                        const data = await res.json();
+                        const count = data.queue_count ?? data.pending_delivery_count;
+                        if (typeof count === 'number') {
+                            this.deliveryCount = count;
+                        }
+                    } catch (_) {}
+                },
+                async pollBcOutboundCount() {
+                    if (!this.bcOutboundFeedUrl || document.hidden) return;
+                    try {
+                        const sep = this.bcOutboundFeedUrl.includes('?') ? '&' : '?';
+                        const res = await fetch(`${this.bcOutboundFeedUrl}${sep}_t=${Date.now()}`, {
+                            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                            credentials: 'same-origin',
+                            cache: 'no-store',
+                        });
+                        if (!res.ok) return;
+                        const data = await res.json();
+                        const count = data.pending_bc_outbound_count ?? data.queue_count;
+                        if (typeof count === 'number') {
+                            this.bcOutboundCount = count;
+                        }
+                    } catch (_) {}
+                },
                 async pollNotifications({ force = false } = {}) {
                     if (!this.unreadUrl || this._inFlight) return;
                     if (!force && document.hidden) return;
@@ -1061,6 +1357,10 @@
                         this.unreadCount = computedUnread !== undefined ? Number(computedUnread) : items.filter((n) => !n.read_at).length;
                         if (data.pending_approval_count !== undefined) this.approvalCount = Number(data.pending_approval_count);
                         if (typeof data.pending_qc_count === 'number') this.pendingQcCount = data.pending_qc_count;
+                        if (typeof data.pending_fg_putaway_count === 'number') this.fgPutawayCount = data.pending_fg_putaway_count;
+                        if (typeof data.pending_packing_count === 'number') this.packingCount = data.pending_packing_count;
+                        if (typeof data.pending_delivery_count === 'number') this.deliveryCount = data.pending_delivery_count;
+                        if (typeof data.pending_bc_outbound_count === 'number') this.bcOutboundCount = data.pending_bc_outbound_count;
                         this.notifications = items;
                         const toasts = Array.isArray(data.toasts) ? data.toasts : [];
                         const unseenToast = toasts.find((t) => {
